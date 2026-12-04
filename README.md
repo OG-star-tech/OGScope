@@ -4,6 +4,15 @@
 
 [English](README_EN.md) | 中文
 
+## 目录
+
+- [硬件平台](#硬件平台)与[功能特性](#功能特性)
+- [快速开始](#快速开始)：安装、运行、Web 界面
+- [在上层集成方之下运行](docs/contracts/subordinate-mode.md)：subordinate 模式，网络与传感器归集成方，集成方经 Core REST API 调用 OGScope
+- [文档索引](docs/README.md)
+- [开发](#开发)与[项目结构](#项目结构)
+- [许可证](#许可证)
+
 ## 硬件平台
 
 - **主控**: Raspberry Pi Zero 2W
