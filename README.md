@@ -4,11 +4,20 @@
 
 [English](README_EN.md) | 中文
 
+## 目录
+
+- [硬件平台](#硬件平台)与[功能特性](#功能特性)
+- [快速开始](#快速开始)：安装、运行、Web 界面
+- [在上层集成方之下运行](docs/contracts/subordinate-mode.md)：subordinate 模式，网络与传感器归集成方，集成方经 Core REST API 调用 OGScope
+- [文档索引](docs/README.md)
+- [开发](#开发)与[项目结构](#项目结构)
+- [许可证](#许可证)
+
 ## 硬件平台
 
 - **主控**: Raspberry Pi Zero 2W
-- **操作系统**: Raspberry Pi OS
-- **摄像头**: IMX327 MIPI 传感器
+- **操作系统**: Raspberry Pi OS，或内核经 V4L2 驱动传感器的其他 Linux（默认的 V4L2 RAW 后端）
+- **摄像头**: MIPI RAW 传感器：IMX327、SC230AI 或 SC235HAI，从 V4L2 媒体图中识别（Picamera2 后端 `imx327_mipi` 仅支持 IMX327）
 - **显示屏**: 2.4寸 SPI LCD
 - **通信**: WiFi 无线控制
 
@@ -45,7 +54,7 @@
 ### 技术规格
 
 - **处理器**: Raspberry Pi Zero 2W (ARM Cortex-A53)
-- **相机**: IMX327 传感器 (1920x1080)
+- **相机**: IMX327、SC230AI 或 SC235HAI 传感器 (1920x1080)
 - **显示**: 2.4寸 SPI LCD (240x320)
 - **软件**: Python 3.12+ + FastAPI
 

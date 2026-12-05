@@ -4,11 +4,20 @@ An intelligent electronic polar scope system based on Raspberry Pi Zero 2W for p
 
 English | [中文](README.md)
 
+## Contents
+
+- [Hardware platform](#hardware-platform) and [features](#features)
+- [Quick start](#quick-start): install, run, the web interface
+- [Under an integrator](docs/contracts/subordinate-mode_EN.md): subordinate mode, in which an integrating service owns the network and the sensors and calls OGScope's Core REST API
+- [Documentation index](docs/README_EN.md)
+- [Development](#development) and [project structure](#project-structure)
+- [License](#license)
+
 ## Hardware Platform
 
 - **Main Controller**: Raspberry Pi Zero 2W
-- **Operating System**: Raspberry Pi OS
-- **Camera**: IMX327 MIPI sensor
+- **Operating System**: Raspberry Pi OS, or another Linux whose kernel drives the sensor through V4L2 (the default V4L2 RAW backend)
+- **Camera**: a MIPI RAW sensor: IMX327, SC230AI or SC235HAI, found in the V4L2 media graph (the Picamera2 backend, `imx327_mipi`, is for the IMX327 only)
 - **Display**: 2.4" SPI LCD
 - **Communication**: WiFi wireless control
 
@@ -42,7 +51,7 @@ English | [中文](README.md)
 ### Technical Specifications
 
 - **Processor**: Raspberry Pi Zero 2W (ARM Cortex-A53)
-- **Camera**: IMX327 sensor (1920x1080)
+- **Camera**: IMX327, SC230AI or SC235HAI sensor (1920x1080)
 - **Display**: 2.4" SPI LCD (240x320)
 - **Software**: Python 3.12+ + FastAPI
 

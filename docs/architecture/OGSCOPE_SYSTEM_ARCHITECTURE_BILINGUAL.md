@@ -41,7 +41,7 @@ flowchart TD
     profileConfig["环境配置档 / Environment Profiles<br/>standalone or subordinate"]
   end
 
-  subgraph externalSensor["外部传感器服务（subordinate） / External Sensor Provider"]
+  subgraph externalSensor["外部传感器服务（subordinate，可选） / External Sensor Provider (optional)"]
     udsSensor["UDS JSON-RPC<br/>hardware-plane-uds-v1"]
   end
 
@@ -52,7 +52,7 @@ flowchart TD
   end
 
   subgraph peripheralLayer["外围硬件层 / Peripheral Hardware Layer"]
-    cameraHw["相机 / Camera IMX327"]
+    cameraHw["相机 / Camera<br/>IMX327、SC230AI、SC235HAI"]
     wifiHw["网络模块 / WiFi and NetworkManager"]
     magnetometerHw["磁力计（规划） / Magnetometer (Planned)"]
     gpsHw["GPS（规划） / GPS (Planned)"]
@@ -139,4 +139,5 @@ flowchart TD
 - **Unified hardware contract / 统一硬件契约**  
 OGScope 通过 `Hardware Plane Client` 使用统一能力接口（status/read/command/subscribe）。
 - **Subordinate integration boundary / subordinate 集成边界**  
-在 `subordinate` 角色下，上层集成方业务协作走 `REST /api/core/v1/*`；传感器读请求通过本机 `UDS JSON-RPC` 委托给外部提供方（[hardware-plane-uds-v1](../contracts/hardware-plane-uds-v1.md)）。本地传感器/HMI 默认禁用，相机仍由 OGScope 维护。
+在 `subordinate` 角色下，上层集成方业务协作走 `REST /api/core/v1/*`；传感器读请求通过本机 `UDS JSON-RPC` 委托给外部提供方（[hardware-plane-uds-v1](../contracts/hardware-plane-uds-v1.md)）。本地传感器/HMI 默认禁用，相机仍由 OGScope 维护。提供方可以没有：上层集成方自己持有传感器时，套接字上无人应答，委托的传感器读取返回 `unavailable`，相机与解算不受影响。
+In `subordinate`, an integrator works through `REST /api/core/v1/*`, and sensor reads are delegated over a local Unix socket (`UDS JSON-RPC`) to an external provider; local sensors and the HMI are off, and OGScope keeps the camera. The provider may be absent: when the integrator keeps the sensors itself, nothing answers on the socket, delegated sensor reads answer `unavailable`, and the camera and solving are unaffected.
