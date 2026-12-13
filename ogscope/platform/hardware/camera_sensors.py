@@ -45,6 +45,10 @@ class SensorProfile:
     active_height: int
     gain_db_per_step: float
     optics: CameraOpticsProfile
+    # 遮光实测的黑电平占满量程的比例，换位深时按比例换算；None 为未测。
+    # Black level measured with the lens covered, as a fraction of full range
+    # so it scales with the bit depth; None when not measured.
+    black_level_fraction: float | None = None
 
 
 IMX327_PROFILE = SensorProfile(
@@ -58,6 +62,9 @@ IMX327_PROFILE = SensorProfile(
     active_height=1080,
     gain_db_per_step=0.3,
     optics=IMX327_16MM_F14_OPTICS,
+    # 遮光 12 位实测 240.5（10 ms-3 s 曝光不变）/ 240.5 of 4095 measured with
+    # the lens covered, the same from 10 ms to 3 s.
+    black_level_fraction=240.5 / 4095.0,
 )
 
 SC230AI_PROFILE = SensorProfile(
@@ -74,6 +81,10 @@ SC230AI_PROFILE = SensorProfile(
     active_height=1080,
     gain_db_per_step=0.3,
     optics=SC230AI_16MM_F14_OPTICS,
+    # 驱动把黑电平校正目标设为 0x41；遮光实测四个颜色都是 65
+    # The driver sets the black-level correction target to 0x41; measured 65
+    # in all four colours with the lens covered
+    black_level_fraction=65.0 / 1023.0,
 )
 
 SC235HAI_PROFILE = SensorProfile(

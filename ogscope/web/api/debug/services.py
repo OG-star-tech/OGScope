@@ -676,7 +676,17 @@ class DebugCameraService:
                                 image = None
                             if image is not None:
                                 try:
-                                    bgr = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
+                                    # 彩色写入器需要三通道；灰度帧复制成三通道写入。
+                                    # The colour writer needs three channels; a
+                                    # grey frame is written as three copies.
+                                    bgr = cv2.cvtColor(
+                                        image,
+                                        (
+                                            cv2.COLOR_GRAY2BGR
+                                            if getattr(image, "ndim", 3) == 2
+                                            else cv2.COLOR_RGB2BGR
+                                        ),
+                                    )
                                 except Exception:
                                     bgr = image
                                 video_writer.write(bgr)

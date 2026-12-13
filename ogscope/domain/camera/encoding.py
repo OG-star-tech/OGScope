@@ -93,11 +93,13 @@ class TurboJPEGEncoder:
     name = "turbojpeg"
 
     def __init__(self) -> None:
-        from turbojpeg import TJPF_BGR, TJPF_RGB, TurboJPEG
+        from turbojpeg import TJPF_BGR, TJPF_GRAY, TJPF_RGB, TJSAMP_GRAY, TurboJPEG
 
         self._jpeg = TurboJPEG()
         self._tjpf_rgb = TJPF_RGB
         self._tjpf_bgr = TJPF_BGR
+        self._tjpf_gray = TJPF_GRAY
+        self._tjsamp_gray = TJSAMP_GRAY
 
     @classmethod
     def available(cls) -> bool:
@@ -111,16 +113,25 @@ class TurboJPEGEncoder:
     def encode_jpeg(
         self, frame: Any, *, quality: int = 75, source_format: str = "RGB888"
     ) -> EncodedImage | None:
-        """编码 JPEG；TurboJPEG 支持直接输入 RGB/BGR / Encode JPEG from RGB/BGR."""
+        """编码 JPEG；TurboJPEG 支持直接输入 RGB/BGR/灰度 / Encode JPEG from RGB/BGR/grey."""
         fmt = str(source_format or "RGB888").upper()
-        pixel_format = (
-            self._tjpf_bgr if fmt in {"BGR888", "BGR", "BGR24"} else self._tjpf_rgb
-        )
+        options: dict[str, Any] = {
+            "pixel_format": (
+                self._tjpf_bgr if fmt in {"BGR888", "BGR", "BGR24"} else self._tjpf_rgb
+            )
+        }
+        if getattr(frame, "ndim", 3) == 2:
+            # 单通道灰度编成灰度 JPEG，不复制成三通道 / Single-channel grey is
+            # encoded as a greyscale JPEG, not copied into three channels.
+            options = {
+                "pixel_format": self._tjpf_gray,
+                "jpeg_subsample": self._tjsamp_gray,
+            }
         try:
             data = self._jpeg.encode(
                 frame,
                 quality=int(max(10, min(100, quality))),
-                pixel_format=pixel_format,
+                **options,
             )
             return EncodedImage(bytes(data), self.name, source_format)
         except Exception as exc:
@@ -206,7 +217,10 @@ class HardwarePreviewEncoder:
         self, frame: Any, *, quality: int = 75, source_format: str = "RGB888"
     ) -> EncodedImage | None:
         """同一帧失败后用软件编码，不重新抓相机 / Encode the same frame in software after failure, never recapture."""
-        if self.error is None:
+        # 硬件编码器只收 RGB；灰度帧直接走软件，不算硬件失败。
+        # The hardware encoder takes RGB only; grey frames go to software
+        # without counting as a hardware failure.
+        if self.error is None and getattr(frame, "ndim", 3) == 3:
             try:
                 from ogscope.platform.hardware.v4l2_mjpeg import HardwareMjpeg
 

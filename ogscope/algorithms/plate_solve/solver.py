@@ -217,11 +217,17 @@ def subtract_large_scale_background_bgr(
 
     在小图上高斯平滑得到低频背景，上采样后与灰度相减，再按比例映射回 BGR，便于 Tetra3 提星。
     Estimates low-frequency background on a downscaled image, subtracts in luminance, scales RGB.
+    单通道灰度帧直接按亮度校正 / A single-channel grey frame is corrected as luminance directly.
     """
-    if frame_bgr.ndim != 3 or frame_bgr.shape[2] != 3:
+    grey_input = frame_bgr.ndim == 2
+    if not grey_input and (frame_bgr.ndim != 3 or frame_bgr.shape[2] != 3):
         return frame_bgr
     h, w = int(frame_bgr.shape[0]), int(frame_bgr.shape[1])
-    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    gray = (
+        frame_bgr.astype(np.float32)
+        if grey_input
+        else cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    )
     side = max(h, w)
     sc = min(1.0, float(downsample_max_side) / float(side))
     sw = max(1, int(round(w * sc)))
@@ -239,8 +245,15 @@ def subtract_large_scale_background_bgr(
     np.maximum(gray, 1e-3, out=gray)
     np.divide(bg, gray, out=bg)
     np.clip(bg, 0.0, 4.0, out=bg)
-    out = frame_bgr.astype(np.float32) * bg[..., np.newaxis]
+    out = frame_bgr.astype(np.float32) * (bg if grey_input else bg[..., np.newaxis])
     return np.clip(np.round(out), 0, 255).astype(np.uint8)
+
+
+def _pil_for_tetra3(img: np.ndarray) -> Image.Image:
+    """BGR 转 RGB 给 Tetra3；灰度原样 / BGR becomes RGB for Tetra3; grey as it is."""
+    if img.ndim == 2:
+        return Image.fromarray(img)
+    return Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
 
 
 def centroid_extraction_preview(
@@ -261,8 +274,7 @@ def centroid_extraction_preview(
             img, downsample_max_side=downsample_max_side
         )
     height, width = int(img.shape[0]), int(img.shape[1])
-    rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-    pil_image = Image.fromarray(rgb)
+    pil_image = _pil_for_tetra3(img)
     kwargs = centroid_params.to_get_centroids_kwargs()
     t0 = time.perf_counter()
     try:
@@ -550,8 +562,7 @@ class PlateSolver:
                 downsample_max_side=int(settings.solver_large_scale_bg_downsample),
             )
         height, width = int(img.shape[0]), int(img.shape[1])
-        rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-        pil_image = Image.fromarray(rgb)
+        pil_image = _pil_for_tetra3(img)
         t_preprocess_ms = (time.perf_counter() - t0_preprocess) * 1000.0
 
         fov_est = float(fov_estimate if fov_estimate is not None else self.fov_deg)

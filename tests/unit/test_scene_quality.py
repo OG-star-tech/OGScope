@@ -118,3 +118,18 @@ def test_mixed_bright_and_dark_trees_include_low_contrast_structure() -> None:
     )
     dark_roi = result.evidence_mask[80:360, 400:640]
     assert float(np.mean(dark_roi)) > 0.02
+
+
+@pytest.mark.unit
+def test_grey_frame_is_analysed_like_its_equal_channel_colour_frame() -> None:
+    """灰度帧与三通道相同的彩色帧结论一致 / A grey frame gives the same verdict
+    as a colour frame whose three channels equal it."""
+    image = _rich_star_field()
+    cv2.rectangle(image, (0, 250), (639, 359), (250, 250, 250), -1)
+    grey = image[..., 0].copy()
+
+    colour_result = analyze_structural_contamination(image)
+    grey_result = analyze_structural_contamination(grey)
+
+    assert grey_result.flags == colour_result.flags
+    assert np.array_equal(grey_result.evidence_mask, colour_result.evidence_mask)

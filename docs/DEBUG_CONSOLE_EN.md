@@ -197,6 +197,9 @@ These settings enter runtime through environment variables or config files. Name
 | `camera_white_balance_mode` | `auto` | `auto` / `manual` / `night` |
 | `camera_white_balance_gain_r` / `camera_white_balance_gain_b` | `1.0` | Manual white-balance red/blue gains |
 | `camera_night_mode` | `false` | Apply night white-balance flag at startup |
+| `camera_color_mode` | `mono` | `mono`: grey straight from the RAW mosaic (no RGB reconstructed); `color`: colour demosaic |
+| `camera_v4l2_row_correction` | `true` | Remove each row's additive offset (row noise) in the grey path |
+| `camera_v4l2_black_level_probe` | `true` | Measure the black level from one shortest-exposure frame after the stream starts (unless configured) |
 | `camera_tuning_file` | empty | Optional Picamera2 tuning override path; the bundled IMX327 tuning is used by default |
 | `camera_auto_exposure_max_us` | `1000000` | Longest AE frame duration; dark scenes may fall to about 1 fps |
 | `camera_ae_flicker_mode` | `off` | `off` / `50hz` / `60hz` |

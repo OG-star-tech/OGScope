@@ -270,6 +270,27 @@ def test_hardware_encoder_fallback_uses_same_rgb_frame_and_does_not_retry(monkey
     assert len(calls) == 1 and encoder.error == "codec node missing"
 
 
+def test_grey_frames_use_software_without_disabling_the_hardware_encoder(
+    monkeypatch,
+):
+    import ogscope.platform.hardware.v4l2_mjpeg as module
+
+    def must_not_open(*_args, **_kwargs):
+        raise AssertionError("grey frames must not reach the RGB hardware encoder")
+
+    monkeypatch.setattr(module, "HardwareMjpeg", must_not_open)
+    encoder = HardwarePreviewEncoder()
+    frame = np.full((16, 24), 200, dtype=np.uint8)
+
+    encoded = encoder.encode_jpeg(frame, quality=75, source_format="GREY")
+
+    decoded = cv2.imdecode(
+        np.frombuffer(encoded.data, dtype=np.uint8), cv2.IMREAD_UNCHANGED
+    )
+    assert decoded.ndim == 2 and abs(float(decoded.mean()) - 200) < 3
+    assert encoder.error is None
+
+
 def test_quality_variant_does_not_close_or_reconfigure_active_hardware_encoder():
     encoder = HardwarePreviewEncoder()
     hardware = SimpleNamespace(
