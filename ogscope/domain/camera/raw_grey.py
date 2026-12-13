@@ -1,18 +1,21 @@
 """RAW 马赛克直接出灰度 / Grey straight from the RAW Bayer mosaic.
 
 不重建 RGB：OpenCV 的 Bayer→GRAY 把每个像素的灰度算成它自己的样本加上相邻
-异色样本的加权和，权重正是双线性去马赛克后取 Rec.601 亮度会得到的权重。
-细节与彩色路径相同，但不产生三个颜色平面；权重之和为 1，所以黑电平、白电平
-和伽马都可以放到最后一张查找表里，黑电平以下的噪声在相邻样本合并之前也不会
-被截成零。白平衡只作用于彩色模式：灰度直接按传感器的原始颜色加权。
+异色样本的加权和，与双线性去马赛克后取亮度相同。它用的是 Rec.601 亮度权重，
+蓝色样本只占 0.114；而星光落在蓝色像素上的约为绿色的 0.6。所以转换之前先按颜色
+乘一个增益，使每个 RAW 样本同权：灰度 = (R + 2G + B) / 4。细节不变（插值核相同），
+噪声在像素间分得更匀，暗背景更细，暗星更多。权重之和为 1，所以黑电平、白电平
+和伽马都可以放到最后一张查找表里。白平衡只作用于彩色模式。
 No RGB is reconstructed: OpenCV's Bayer-to-GRAY makes each pixel's grey its
-own sample plus a weighted sum of its differently coloured neighbours, with
-exactly the weights that bilinear demosaicing followed by Rec. 601 luma would
-give. Detail matches the colour path, but no colour planes are made. The
-weights sum to 1, so the black level, white level and gamma all go into one
-final lookup table, and noise below black is not clipped to zero before the
-neighbours are combined. White balance only applies to colour mode: grey
-weighs the sensor's own colours.
+own sample plus a weighted sum of its differently coloured neighbours, the same
+as bilinear demosaicing followed by luma. It uses Rec. 601 luma weights, so a
+blue sample counts only 0.114, while starlight puts about 0.6 of the green
+signal into the blue pixels. Each colour is therefore scaled by a gain before
+the conversion, so that every RAW sample weighs the same: grey = (R + 2G + B) / 4.
+Detail is unchanged (the same interpolation), the noise is spread more evenly
+over the pixels, a dark background is finer and more faint stars come through.
+The weights sum to 1, so the black level, white level and gamma all go into one
+final lookup table. White balance only applies to colour mode.
 
 行噪声校正在合并之前、在 RAW 码值上估计并扣除：见 estimate_row_offsets。
 Row noise is estimated in RAW codes and removed before the neighbours are
@@ -188,6 +191,36 @@ def measure_row_offsets(
     return offsets, weight
 
 
+# OpenCV 的 Bayer→GRAY 的定点亮度系数（总和 2^14）。
+# Fixed-point luma coefficients of OpenCV's Bayer-to-GRAY (summing to 2^14).
+_CV_LUMA = {"R": 4899, "G": 9617, "B": 1868}
+
+# 每个 RAW 样本同权：红、蓝各一个样本，绿两个。
+# Every RAW sample weighs the same: one red, two green and one blue sample.
+SAMPLE_WEIGHTS = {"R": 0.25, "G": 0.5, "B": 0.25}
+
+# 增益减半：蓝色增益约 2.2，15 位样本乘上去仍在 16 位以内；灰度因此是 14 位。
+# The gains are halved: blue's gain is about 2.2, and a 15-bit sample times it
+# still fits in 16 bits; the grey is therefore 14-bit.
+_GAIN_FACTOR = 0.5
+_GAIN_BITS = 12
+_GAINS = {
+    colour: int(
+        round(
+            SAMPLE_WEIGHTS[colour]
+            * (1 << 14)
+            / _CV_LUMA[colour]
+            * _GAIN_FACTOR
+            * (1 << _GAIN_BITS)
+        )
+    )
+    for colour in "RGB"
+}
+# 定点取整后的实际输出比例 / The actual output factor after fixed-point rounding.
+_OUTPUT_FACTOR = sum(
+    _CV_LUMA[c] / (1 << 14) * _GAINS[c] / (1 << _GAIN_BITS) for c in "RGB"
+)
+
 _GRAY_CODES = {
     "RGGB": "COLOR_BayerRGGB2GRAY",
     "BGGR": "COLOR_BayerBGGR2GRAY",
@@ -201,11 +234,31 @@ class BayerGrey:
 
     def __init__(self) -> None:
         self._mosaic: np.ndarray | None = None
+        self._gains: np.ndarray | None = None
+        self._gains_key: tuple | None = None
 
     @staticmethod
     def scale(bit_depth: int) -> int:
-        """一个 RAW 码值在线性灰度里的单位数 / Linear-grey units per RAW code."""
+        """一个 RAW 码值在 15 位马赛克里的单位数 / 15-bit mosaic units per RAW
+        code."""
         return 1 << max(0, LINEAR_BITS - int(bit_depth))
+
+    @staticmethod
+    def grey_scale(bit_depth: int) -> float:
+        """一个 RAW 码值在输出灰度里的单位数 / Output grey units per RAW code."""
+        return BayerGrey.scale(bit_depth) * _OUTPUT_FACTOR
+
+    def _gain_map(self, shape: tuple[int, int], pattern: str) -> np.ndarray:
+        """每个位置的颜色增益（定点）/ Each site's colour gain, fixed-point."""
+        key = (shape, pattern)
+        if self._gains is None or self._gains_key != key:
+            gains = np.empty(shape, dtype=np.uint16)
+            for y in range(2):
+                for x in range(2):
+                    gains[y::2, x::2] = _GAINS[pattern[2 * y + x]]
+            self._gains = gains
+            self._gains_key = key
+        return self._gains
 
     def convert(
         self,
@@ -216,17 +269,18 @@ class BayerGrey:
         row_offsets: np.ndarray | None = None,
         black: float | None = None,
     ) -> np.ndarray:
-        """返回线性灰度 uint16（未减黑电平，每码值 scale(bit_depth) 个单位）。
+        """返回线性灰度 uint16（未减黑电平，每码值 grey_scale(bit_depth) 个单位），
+        每个 RAW 样本同权。
 
         给出 black 时，每个样本先截到黑电平再与相邻样本合并，与彩色路径相同：
         暗背景的噪声不展宽，gamma 曲线底部的颗粒更少，暗星也不被淹没。
 
-        Return linear grey as uint16: black not yet subtracted, scale(bit_depth)
-        units per RAW code. Rows and columns are trimmed to even counts. With
-        black given, each sample is clipped at black before neighbouring samples
-        are combined, as the colour path does: the noise of a dark background is
-        not widened, so the foot of the gamma curve shows less grain and faint
-        stars stand out.
+        Return linear grey as uint16, every RAW sample weighing the same: black
+        not yet subtracted, grey_scale(bit_depth) units per RAW code. Rows and
+        columns are trimmed to even counts. With black given, each sample is
+        clipped at black before neighbouring samples are combined, as the colour
+        path does: the noise of a dark background is not widened, so the foot of
+        the gamma curve shows less grain and faint stars stand out.
         """
         import cv2
 
@@ -262,6 +316,18 @@ class BayerGrey:
             # 每个样本先截到黑电平 / Each sample is clipped at black first.
             floor = int(round(min(float(ceiling), max(0.0, float(black) * scale))))
             cv2.max(mosaic, floor, dst=mosaic)
+        # 按颜色乘增益，Bayer→GRAY 的 Rec.601 权重随之变成每个样本同权。
+        # Bayer→GRAY 是线性的，所以插值与细节不变。
+        # A gain per colour turns Bayer-to-GRAY's Rec. 601 weights into equal
+        # weights per sample. Bayer-to-GRAY is linear, so the interpolation and
+        # the detail stay the same.
+        cv2.multiply(
+            mosaic,
+            self._gain_map(shape, pattern),
+            dst=mosaic,
+            scale=1.0 / (1 << _GAIN_BITS),
+            dtype=cv2.CV_16U,
+        )
         return cv2.cvtColor(mosaic, getattr(cv2, _GRAY_CODES[pattern]))
 
 
@@ -270,7 +336,7 @@ def build_grey_tone_lut(
 ) -> np.ndarray:
     """线性灰度到 8 位：减黑电平、按白电平归一、伽马 / Linear grey to 8 bits:
     subtract black, normalise to white, gamma."""
-    scale = BayerGrey.scale(bit_depth)
+    scale = BayerGrey.grey_scale(bit_depth)
     span = max(1.0, float(white) - float(black))
     # 65536 项：任何 uint16 都是合法下标 / 65536 entries: any uint16 is a valid index.
     codes = np.arange(1 << 16, dtype=np.float32) / scale

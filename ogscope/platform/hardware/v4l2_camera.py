@@ -2149,7 +2149,7 @@ class V4L2RawCamera:
             "output_pixel_format": self.output_pixel_format,
             "grey_pipeline": {
                 "active": self.color_mode == "mono",
-                "method": "bayer_to_grey_bilinear_rec601",
+                "method": "bayer_to_grey_bilinear_equal_sample_weights",
                 "white_balance_applied": False,
                 "row_correction": self.row_correction,
                 "last_row_offset_rms_codes": self._row_noise_codes,

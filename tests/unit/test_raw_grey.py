@@ -27,22 +27,23 @@ def _mosaic(pattern: str, levels: dict[str, int], shape=(120, 160)) -> np.ndarra
 
 @pytest.mark.unit
 @pytest.mark.parametrize("pattern", PATTERNS)
-def test_grey_weighs_each_sensor_colour_by_rec601(pattern) -> None:
-    """红绿蓝各按 Rec.601 权重计入 / Red, green and blue count with Rec. 601
-    weights, whichever site they are on."""
+def test_grey_weighs_every_raw_sample_equally(pattern) -> None:
+    """每个 RAW 样本同权：(R + 2G + B) / 4 / Every RAW sample weighs the same:
+    (R + 2G + B) / 4, whichever site it is on."""
     raw = _mosaic(pattern, {"R": 800, "G": 400, "B": 100})
 
     grey = BayerGrey().convert(raw, pattern=pattern, bit_depth=10)
 
-    expected = (0.299 * 800 + 0.587 * 400 + 0.114 * 100) * BayerGrey.scale(10)
+    expected = (800 + 2 * 400 + 100) / 4 * BayerGrey.grey_scale(10)
     assert np.allclose(grey[2:-2, 2:-2], expected, atol=1)
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("pattern", PATTERNS)
-def test_grey_equals_the_luma_of_bilinear_demosaicing(pattern) -> None:
-    """细节与双线性去马赛克后的亮度相同 / Detail equals the luma of bilinear
-    demosaicing, without making the colour planes."""
+def test_grey_keeps_the_detail_of_bilinear_demosaicing(pattern) -> None:
+    """细节与双线性去马赛克相同，只是红绿蓝按样本同权合成 / Detail equals bilinear
+    demosaicing, with red, green and blue combined at equal weight per sample,
+    without making the colour planes."""
     rng = np.random.default_rng(3)
     raw = rng.integers(60, 1000, size=(120, 160)).astype(np.uint16)
     scale = BayerGrey.scale(10)
@@ -50,9 +51,41 @@ def test_grey_equals_the_luma_of_bilinear_demosaicing(pattern) -> None:
     grey = BayerGrey().convert(raw, pattern=pattern, bit_depth=10)
 
     rgb = cv2.cvtColor(raw * scale, getattr(cv2, f"COLOR_Bayer{pattern}2RGB"))
-    luma = rgb.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
-    # 两边各有取整：至多约 1/20 码值 / Both sides round: at most about 1/20 code.
-    assert np.abs(grey.astype(np.float32) - luma)[2:-2, 2:-2].max() <= 1.5
+    equal = rgb.astype(np.float32) @ np.array([0.25, 0.5, 0.25], np.float32)
+    equal *= BayerGrey.grey_scale(10) / scale
+    # 增益与插值各取整一次：至多约 1/10 码值 / The gains and the interpolation
+    # each round once: at most about 1/10 code.
+    assert np.abs(grey.astype(np.float32) - equal)[2:-2, 2:-2].max() <= 2.0
+
+
+@pytest.mark.unit
+def test_equal_weights_leave_less_noise_than_luma_weights() -> None:
+    """同样的读出噪声：同权后灰度噪声比 Rec.601 权重低 / With the same read noise
+    in every sample, equal weights leave less noise than Rec. 601 weights."""
+    rng = np.random.default_rng(8)
+    raw = np.clip(rng.normal(400, 8.0, (240, 320)), 0, 1023).astype(np.uint16)
+
+    grey = BayerGrey().convert(raw, pattern="RGGB", bit_depth=10)
+    luma = cv2.cvtColor(raw * BayerGrey.scale(10), cv2.COLOR_BayerRGGB2GRAY)
+
+    equal_noise = grey[2:-2, 2:-2].std() / BayerGrey.grey_scale(10)
+    luma_noise = luma[2:-2, 2:-2].std() / BayerGrey.scale(10)
+    assert equal_noise < 0.95 * luma_noise
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bit_depth", (10, 12))
+def test_full_scale_blue_does_not_overflow(bit_depth) -> None:
+    """蓝色增益约 2.2：满幅样本也不溢出，白色仍映射到 255 / Blue's gain is about
+    2.2: a full-scale sample does not overflow, and white still maps to 255."""
+    top = (1 << bit_depth) - 1
+    raw = _mosaic("BGGR", {"R": top, "G": top, "B": top})
+    lut = build_grey_tone_lut(bit_depth, 64, top, gamma=2.2)
+
+    grey = BayerGrey().convert(raw, pattern="BGGR", bit_depth=bit_depth)
+
+    assert np.allclose(grey[2:-2, 2:-2], top * BayerGrey.grey_scale(bit_depth), atol=1)
+    assert (lut[grey[2:-2, 2:-2]] == 255).all()
 
 
 @pytest.mark.unit
@@ -105,13 +138,13 @@ def test_a_dark_background_shows_less_grain_with_samples_clipped_first() -> None
 
 @pytest.mark.unit
 def test_tone_lut_maps_black_to_zero_and_white_to_full() -> None:
-    scale = BayerGrey.scale(12)
+    scale = BayerGrey.grey_scale(12)
     lut = build_grey_tone_lut(12, 240, 4095, gamma=2.2)
 
     assert lut[0] == 0
-    assert lut[239 * scale] == 0
-    assert lut[240 * scale] == 0
-    assert lut[4095 * scale] == 255
+    assert lut[int(239 * scale)] == 0
+    assert lut[int(round(240 * scale))] == 0
+    assert lut[int(round(4095 * scale))] == 255
     assert lut.shape == (65536,)
 
 
@@ -232,4 +265,4 @@ def test_row_correction_removes_stripes_from_the_grey() -> None:
     corrected_stripes = corrected[20:-20].mean(axis=1).std()
 
     assert corrected_stripes < 0.4 * plain_stripes
-    assert abs(corrected.mean() - plain.mean()) < 0.5 * BayerGrey.scale(10)
+    assert abs(corrected.mean() - plain.mean()) < 0.5 * BayerGrey.grey_scale(10)
