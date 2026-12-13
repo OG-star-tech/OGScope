@@ -1541,6 +1541,29 @@ def test_mono_capture_is_grey_straight_from_the_mosaic(monkeypatch) -> None:
 
 
 @pytest.mark.unit
+def test_mono_capture_clips_each_sample_at_the_black_level() -> None:
+    """mono 把黑电平交给马赛克截断：暗背景不堆在零上 / mono hands the black
+    level to the mosaic clip: a dark background does not pile up at zero."""
+    rng = np.random.default_rng(13)
+    camera = V4L2RawCamera(
+        {
+            "v4l2_active_width": 160,
+            "v4l2_active_height": 120,
+            "width": 160,
+            "height": 120,
+            "color_mode": "mono",
+            "v4l2_row_correction": False,
+        }
+    )
+    camera.black_level = 65
+    raw = np.clip(rng.normal(66, 3.0, (120, 160)), 0, 1023).astype(np.uint16)
+
+    grey = camera._raw_to_grey(raw)
+
+    assert (grey[2:-2, 2:-2] == 0).mean() < 0.05
+
+
+@pytest.mark.unit
 def test_mono_native_sampling_converts_only_the_output_area() -> None:
     """native 采样先裁 RAW 再转换，结果与整幅转换后再裁一致 / native sampling
     crops the RAW before converting, matching a crop of the whole-frame grey."""

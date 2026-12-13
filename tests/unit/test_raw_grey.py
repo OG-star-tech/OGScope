@@ -71,18 +71,36 @@ def test_float_raw_from_temporal_denoising_matches_integer_raw() -> None:
 
 
 @pytest.mark.unit
-def test_noise_below_black_survives_until_neighbours_are_combined() -> None:
-    """黑电平以下的噪声在合并前不截零，暗背景更暗 / Noise below black is not
-    clipped before the neighbours are combined, so a dark background stays darker."""
+def test_each_sample_is_clipped_at_black_before_neighbours_are_combined() -> None:
+    """每个样本先截到黑电平再合并，与彩色路径相同 / Each sample is clipped at
+    black before the neighbours are combined, as in the colour path."""
     rng = np.random.default_rng(5)
     black = 65
     raw = np.clip(rng.normal(black, 3.0, (240, 320)), 0, 1023).astype(np.uint16)
-    lut = build_grey_tone_lut(10, black, 1023, gamma=1.0)
 
-    grey = lut[BayerGrey().convert(raw, pattern="BGGR", bit_depth=10)]
-    clipped_first = np.clip((raw.astype(np.float32) - black) / (1023 - black), 0, 1)
+    grey = BayerGrey().convert(raw, pattern="BGGR", bit_depth=10, black=black).copy()
+    floored = BayerGrey().convert(
+        np.maximum(raw, black).astype(np.uint16), pattern="BGGR", bit_depth=10
+    )
 
-    assert grey.mean() < 0.5 * clipped_first.mean() * 255
+    assert np.array_equal(grey, floored)
+
+
+@pytest.mark.unit
+def test_a_dark_background_shows_less_grain_with_samples_clipped_first() -> None:
+    """暗背景：样本先截黑电平，gamma 底部的颗粒更少，也不堆在零上 / A dark
+    background: with samples clipped first, the foot of the gamma curve shows less
+    grain and the background does not pile up at zero."""
+    rng = np.random.default_rng(6)
+    black = 65
+    raw = np.clip(rng.normal(black + 1, 3.0, (240, 320)), 0, 1023).astype(np.uint16)
+    lut = build_grey_tone_lut(10, black, 1023, gamma=2.2)
+
+    clipped = lut[BayerGrey().convert(raw, pattern="BGGR", bit_depth=10, black=black)]
+    combined = lut[BayerGrey().convert(raw, pattern="BGGR", bit_depth=10)]
+
+    assert clipped.std() < 0.8 * combined.std()
+    assert (clipped == 0).mean() < 0.05 < 0.15 < (combined == 0).mean()
 
 
 @pytest.mark.unit

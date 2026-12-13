@@ -111,6 +111,33 @@ async def test_transcoded_jpeg_preserves_red_blue_order_and_requested_quality(
 
 
 @pytest.mark.asyncio
+async def test_grey_preview_is_transcoded_as_grey(manager, monkeypatch):
+    """灰度共享 JPEG 的质量变体仍是单通道灰度 / The quality variant of a grey
+    shared JPEG is still single-channel grey, never expanded to three."""
+    grey = np.full((16, 24), 90, dtype=np.uint8)
+    ok, jpeg = cv2.imencode(".jpg", grey, [cv2.IMWRITE_JPEG_QUALITY, 55])
+    assert ok
+    _publish(manager, 3, source="GREY")
+    manager._latest_jpeg = jpeg.tobytes()
+    seen = []
+    encode = manager._preview_encoder.encode_jpeg
+
+    def record_encode(frame, *, quality, source_format):
+        seen.append((quality, source_format, frame.ndim))
+        return encode(frame, quality=quality, source_format=source_format)
+
+    monkeypatch.setattr(manager._preview_encoder, "encode_jpeg", record_encode)
+    _, encoded, _ = await debug_services.DebugCameraService.get_stream_frame_bytes(
+        "jpeg", 75
+    )
+    decoded = cv2.imdecode(np.frombuffer(encoded, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+
+    assert seen == [(75, "GREY", 2)]
+    assert decoded.ndim == 2
+    assert abs(float(decoded.mean()) - 90) < 3
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("source_format", ["RGB888", "BGR888"])
 async def test_existing_raw_snapshot_is_used_before_jpeg_decode(
     manager, monkeypatch, source_format

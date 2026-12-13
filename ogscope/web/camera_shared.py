@@ -1241,10 +1241,14 @@ class CameraManager:
             import cv2
             import numpy as np
 
+            # 灰度 JPEG 解成单通道再编成灰度，不经三通道 / A grey JPEG decodes to
+            # one channel and is encoded grey again, never through three channels.
             frame = cv2.imdecode(
-                np.frombuffer(snap.jpeg_frame, dtype=np.uint8), cv2.IMREAD_COLOR
+                np.frombuffer(snap.jpeg_frame, dtype=np.uint8), cv2.IMREAD_UNCHANGED
             )
-            source_format = "BGR888"
+            if frame is None:
+                return None
+            source_format = "GREY" if frame.ndim == 2 else "BGR888"
         if frame is None:
             return None
         encode_variant = getattr(self._preview_encoder, "encode_variant", None)

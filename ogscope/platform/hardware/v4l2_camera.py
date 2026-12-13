@@ -1363,6 +1363,7 @@ class V4L2RawCamera:
             pattern=self.bayer_pattern,
             bit_depth=self.bit_depth,
             row_offsets=offsets,
+            black=self.black_level,
         )
         key = (self.bit_depth, self.black_level, self.white_level, self.gamma)
         if self._grey_tone_key != key or self._grey_tone_lut is None:

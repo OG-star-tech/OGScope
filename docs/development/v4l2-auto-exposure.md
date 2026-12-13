@@ -188,8 +188,10 @@ lookup; camera close releases workers. OpenCV rotation preserves original pixel 
 `camera_color_mode=mono`（服务默认）时不重建 RGB：OpenCV 的 Bayer→GRAY 把每个
 像素的灰度算成它自己的样本加上相邻异色样本的加权和，权重正是双线性去马赛克后取
 Rec.601 亮度会得到的权重，所以细节与彩色路径相同（不做柔化）。权重之和为 1，
-黑电平、白电平和 gamma 合成最后一张 16 位查找表；黑电平以下的噪声在相邻样本合并
-之前不截零，暗背景因此更暗。白平衡只作用于彩色模式。输出是单通道 8 位
+黑电平、白电平和 gamma 合成最后一张 16 位查找表。每个样本在与相邻样本合并之前
+先截到黑电平，与彩色路径相同：若先合并再截，暗背景的噪声更宽，落在 gamma 曲线最
+陡的底部，颗粒更粗，暗星更难提取（野外复现：同样的星点少找到 7–8%）。截断每帧
+约 2.5 ms（Zero 2 W，1280x720）。白平衡只作用于彩色模式。输出是单通道 8 位
 （`output_pixel_format=GREY`），预览编成灰度 JPEG，解算直接使用。native/crop
 采样只转换输出区域。
 
@@ -217,9 +219,12 @@ With `camera_color_mode=mono` (the service default) no RGB is reconstructed. Ope
 Bayer-to-GRAY gives each pixel its own sample plus a weighted sum of its differently
 coloured neighbours, with exactly the weights of bilinear demosaicing followed by Rec. 601
 luma, so detail matches the colour path (no softening). The weights sum to 1, so black
-level, white level and gamma form one final 16-bit lookup table, and noise below black is
-not clipped before neighbours are combined, which keeps a dark background darker. White
-balance applies to colour mode only. Output is single-channel 8-bit
+level, white level and gamma form one final 16-bit lookup table. Each sample is clipped at
+black before it is combined with its neighbours, as in the colour path: combining first and
+clipping after leaves a dark background's noise wider, on the steepest foot of the gamma
+curve, so the grain is coarser and faint stars are harder to extract (field replica: 7–8%
+fewer of the same faint stars found). The clip costs about 2.5 ms per frame (Zero 2 W,
+1280x720). White balance applies to colour mode only. Output is single-channel 8-bit
 (`output_pixel_format=GREY`); the preview is a greyscale JPEG and the solver uses it as is.
 native/crop sampling converts only the output area.
 

@@ -214,11 +214,19 @@ class BayerGrey:
         pattern: str,
         bit_depth: int,
         row_offsets: np.ndarray | None = None,
+        black: float | None = None,
     ) -> np.ndarray:
         """返回线性灰度 uint16（未减黑电平，每码值 scale(bit_depth) 个单位）。
 
+        给出 black 时，每个样本先截到黑电平再与相邻样本合并，与彩色路径相同：
+        暗背景的噪声不展宽，gamma 曲线底部的颗粒更少，暗星也不被淹没。
+
         Return linear grey as uint16: black not yet subtracted, scale(bit_depth)
-        units per RAW code. Rows and columns are trimmed to even counts.
+        units per RAW code. Rows and columns are trimmed to even counts. With
+        black given, each sample is clipped at black before neighbouring samples
+        are combined, as the colour path does: the noise of a dark background is
+        not widened, so the foot of the gamma curve shows less grain and faint
+        stars stand out.
         """
         import cv2
 
@@ -250,6 +258,10 @@ class BayerGrey:
             signed = mosaic.view(np.int16)
             signed -= shift[:, np.newaxis]
             cv2.max(signed, 0, dst=signed)
+        if black is not None:
+            # 每个样本先截到黑电平 / Each sample is clipped at black first.
+            floor = int(round(min(float(ceiling), max(0.0, float(black) * scale))))
+            cv2.max(mosaic, floor, dst=mosaic)
         return cv2.cvtColor(mosaic, getattr(cv2, _GRAY_CODES[pattern]))
 
 
