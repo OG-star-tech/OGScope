@@ -25,6 +25,11 @@ from ogscope.domain.camera.auto_exposure import (
 )
 from ogscope.domain.camera.driver import CameraCapabilities
 from ogscope.domain.camera.geometry import apply_geometry, hardware_flips
+from ogscope.domain.camera.raw_grey import (
+    BayerGrey,
+    build_grey_tone_lut,
+    measure_row_offsets,
+)
 from ogscope.domain.camera.white_balance import (
     BAYER_CHANNELS,
     COLOR_PIPELINE_VERSION,
@@ -107,7 +112,6 @@ class V4L2RawCamera:
         self._original_sensor_flips: dict[str, int] | None = None
         self._transform_error: str | None = None
         self.backend_name = "opencv/v4l2-raw"
-        self.output_pixel_format = "RGB888"
         self.device = str(config.get("device", "/dev/video0"))
         self.sensor_subdev = str(config.get("v4l2_sensor_subdev", "/dev/v4l-subdev1"))
         self.media_device = str(config.get("v4l2_media_device", "/dev/media0"))
@@ -170,7 +174,35 @@ class V4L2RawCamera:
             if requested_sampling in {"native", "supersample", "crop"}
             else "native"
         )
-        self.color_mode = str(config.get("color_mode", "color"))
+        # mono 直接从 RAW 马赛克出灰度，不重建 RGB；color 保留彩色去马赛克。
+        # 服务按 camera_color_mode 传入（默认 mono）；直接构造时默认 color。
+        # mono makes grey straight from the RAW mosaic without reconstructing
+        # RGB; color keeps the colour demosaic. The service passes
+        # camera_color_mode (default mono); direct construction defaults to color.
+        requested_color_mode = str(config.get("color_mode", "color")).lower()
+        self.color_mode = (
+            requested_color_mode
+            if requested_color_mode in {"color", "mono"}
+            else "color"
+        )
+        # 灰度路径在合并相邻样本前扣除每行的加性偏移 / The grey path removes
+        # each row's additive offset before neighbouring samples are combined.
+        self.row_correction = bool(config.get("v4l2_row_correction", True))
+        self._grey = BayerGrey()
+        self._grey_tone_key: tuple | None = None
+        self._grey_tone_lut: np.ndarray | None = None
+        self._row_noise_codes: float | None = None
+        self._row_correction_weight: float | None = None
+        # 开流后用一帧最短曝光、1 倍增益的帧测黑电平，每个相机实例一次；
+        # 服务按 camera_v4l2_black_level_probe 传入（默认开）。
+        # After the stream starts, measure the black level from one frame at
+        # the shortest exposure and 1x gain, once per camera instance; the
+        # service passes camera_v4l2_black_level_probe (default on).
+        self.black_level_probe = bool(config.get("v4l2_black_level_probe", False))
+        self._black_level_probe_done = False
+        self._black_level_probe_result: dict[str, Any] = {
+            "state": "pending" if self.black_level_probe else "disabled"
+        }
         requested_white_balance = str(config.get("white_balance_mode", "night"))
         self.white_balance_mode = requested_white_balance
         self._awb = RawAutoWhiteBalance()
@@ -352,6 +384,11 @@ class V4L2RawCamera:
                 raw_max_side=int(config.get("v4l2_ae_trace_raw_max_side", 320)),
             ),
         )
+
+    @property
+    def output_pixel_format(self) -> str:
+        """输出帧格式：灰度为单通道 GREY / Output frame format: grey is single-channel GREY."""
+        return "GREY" if self.color_mode == "mono" else "RGB888"
 
     def _create_auto_exposure(self) -> NightSkyAutoExposure:
         exposure_control = self._control_ranges.get("exposure")
@@ -688,9 +725,13 @@ class V4L2RawCamera:
             black_source = "config"
         else:
             detected_black = self._read_control("black_level")
+            profile_fraction = self.sensor_profile.black_level_fraction
             if detected_black is not None:
                 black = detected_black
                 black_source = "sensor_control"
+            elif profile_fraction is not None:
+                black = round(profile_fraction * max_code)
+                black_source = "sensor_profile"
             else:
                 black = round(FALLBACK_BLACK_LEVEL_FRACTION_OF_FULL_RANGE * max_code)
                 black_source = "fallback_measured_dark_frame"
@@ -1015,7 +1056,109 @@ class V4L2RawCamera:
         # a previous run could hold a since-changed scene.
         self._nr_accumulator_valid = False
         self._nr_last_frame_mono = None
+        self._probe_black_level()
         return True
+
+    def _probe_black_level(self) -> None:
+        """开流后用一帧最短曝光、1 倍增益的帧测黑电平 / Measure the black level
+        from one frame at the shortest exposure and 1x gain, once the stream runs.
+
+        这样短的曝光几乎收不到光，帧的中值就是黑电平；帧不够暗或结果离传感器
+        配置太远时保留原值。之后恢复原来的曝光和增益，恢复生效前开始曝光的帧
+        不再交出。每个相机实例只测一次；配置写死黑电平时不测。
+        So short an exposure gathers almost no light, and the frame's median
+        is the black level; when the frame is not dark enough or the result is
+        too far from the sensor's profile, the old value stays. The previous
+        exposure and gain are then restored, and frames whose exposure began
+        before that took effect are not handed out. Measured once per camera
+        instance; not at all when the configuration fixes the black level.
+        """
+        if (
+            not self.black_level_probe
+            or self._black_level_probe_done
+            or self._capture is None
+        ):
+            return
+        if self._black_level_override >= 0:
+            self._black_level_probe_done = True
+            self._black_level_probe_result = {"state": "skipped_config_override"}
+            return
+        if not {"exposure", "analogue_gain"} <= self._control_ranges.keys():
+            self._black_level_probe_done = True
+            self._black_level_probe_result = {"state": "skipped_no_controls"}
+            return
+        self._black_level_probe_done = True
+        capture = self._capture
+        restore = (self.requested_exposure_us, self.requested_analogue_gain)
+        result: dict[str, Any] = {"state": "no_frame"}
+        changed = False
+        try:
+            # 先读一帧确保流已开始：待机时写入的控件可能不生效。
+            # Read a frame first so the stream is running: controls written
+            # while the sensor is in standby may not take effect.
+            if not capture.grab():
+                return
+            exposure_us = self._minimum_exposure_us()
+            changed = self._apply_exposure_gain(exposure_us, 1.0)
+            if not changed:
+                result = {"state": "control_error"}
+                return
+            self._fresh_after_mono = self._controls_ready_at
+            self._fresh_frame_seen = False
+            # 第二帧新帧：传感器可能晚一帧才用上新曝光。
+            # The second fresh frame: a sensor may apply a new exposure one
+            # frame late.
+            frame = None
+            for _ in range(2):
+                ok, frame = self._read_fresh(capture)
+                if not ok or frame is None:
+                    return
+            result = self._measure_black_level(self._unpack_raw(frame))
+            result["exposure_us"] = self.exposure_us
+            result["analogue_gain"] = self.analogue_gain
+        except Exception as exc:  # noqa: BLE001 - keep the configured level / 保留原值
+            result = {"state": "error", "error": str(exc)}
+        finally:
+            if changed:
+                self._apply_exposure_gain(*restore)
+                self._fresh_after_mono = self._controls_ready_at
+                self._fresh_frame_seen = False
+            self._black_level_probe_result = result
+            logger.info(
+                "黑电平探测 / Black-level probe: %s (black=%s)",
+                result.get("state"),
+                self.black_level,
+            )
+
+    def _measure_black_level(self, raw: np.ndarray) -> dict[str, Any]:
+        """从近乎无光的 RAW 帧读出黑电平 / Read the black level from a nearly
+        lightless RAW frame; adopt it only when it is plausible."""
+        max_code = (1 << max(1, self.bit_depth)) - 1
+        planes = [raw[y::2, x::2][::4, ::4] for y in range(2) for x in range(2)]
+        medians = [float(np.median(plane)) for plane in planes]
+        measured = float(np.median(medians))
+        spread = float(np.percentile(raw[::4, ::4], 99.5)) - measured
+        expected = float(self.black_level)
+        tolerance = max(0.25 * expected, 0.02 * max_code)
+        result: dict[str, Any] = {
+            "measured": round(measured, 2),
+            "plane_medians": [round(value, 2) for value in medians],
+            "spread_p99_5": round(spread, 2),
+            "expected": self.black_level,
+            "expected_source": self._signal_level_sources.get("black_level"),
+        }
+        if spread > 0.02 * max_code:
+            # 帧里有景物：曝光再短也不够暗 / The frame shows a scene: not dark
+            # even at the shortest exposure.
+            result["state"] = "rejected_not_dark"
+        elif abs(measured - expected) > tolerance:
+            result["state"] = "rejected_implausible"
+        else:
+            self.black_level = max(0, min(max_code - 1, int(round(measured))))
+            self.white_level = max(self.black_level + 1, self.white_level)
+            self._signal_level_sources["black_level"] = "measured_short_frame"
+            result["state"] = "measured"
+        return result
 
     def begin_fresh_capture_epoch(self) -> bool:
         """新分析会话/移动结算起点：失效累积器并等过一次完整曝光 / New
@@ -1188,10 +1331,60 @@ class V4L2RawCamera:
             self._gamma_lut = self._build_gamma_lut()
         return self._apply_gamma_lut(rgb)
 
-    def _apply_gamma_lut(self, rgb: np.ndarray) -> np.ndarray:
+    def _crop_raw_for_output(self, raw: np.ndarray) -> np.ndarray:
+        """native/crop 采样只转换输出区域，偏移取偶数保持 Bayer 相位 / For native
+        and crop sampling convert only the output area, at even offsets so the
+        Bayer phase is kept."""
+        if self.sampling_mode not in {"native", "crop"}:
+            return raw
+        height = min(raw.shape[0], self.height + self.height % 2)
+        width = min(raw.shape[1], self.width + self.width % 2)
+        top = (raw.shape[0] - height) // 2
+        left = (raw.shape[1] - width) // 2
+        top -= top % 2
+        left -= left % 2
+        return raw[top : top + height, left : left + width]
+
+    def _raw_to_grey(self, raw: np.ndarray) -> np.ndarray:
+        """RAW 马赛克直接出 8 位灰度，不重建 RGB / 8-bit grey straight from the
+        RAW mosaic, without reconstructing RGB."""
+        import cv2
+
+        raw = self._crop_raw_for_output(raw)
+        offsets = None
+        self._row_noise_codes = None
+        self._row_correction_weight = None
+        if self.row_correction:
+            offsets, weight = measure_row_offsets(raw)
+            self._row_noise_codes = round(float(np.std(offsets)), 3)
+            self._row_correction_weight = round(weight, 2)
+        linear = self._grey.convert(
+            raw,
+            pattern=self.bayer_pattern,
+            bit_depth=self.bit_depth,
+            row_offsets=offsets,
+        )
+        key = (self.bit_depth, self.black_level, self.white_level, self.gamma)
+        if self._grey_tone_key != key or self._grey_tone_lut is None:
+            self._grey_tone_lut = build_grey_tone_lut(
+                self.bit_depth, self.black_level, self.white_level, self.gamma
+            )
+            self._grey_tone_key = key
+        try:
+            # OpenCV 新版支持 16 位输入的 65536 项查找表，比 NumPy 快一个量级。
+            # Newer OpenCV takes a 65536-entry table for 16-bit input, an order
+            # of magnitude faster than NumPy.
+            return cv2.LUT(linear, self._grey_tone_lut)
+        except cv2.error:
+            return self._apply_gamma_lut(linear, self._grey_tone_lut)
+
+    def _apply_gamma_lut(
+        self, rgb: np.ndarray, lut: np.ndarray | None = None
+    ) -> np.ndarray:
         """完整精度查表，只并行独立像素 / Full-precision lookup, parallelizing independent pixels only."""
+        lut = self._gamma_lut if lut is None else lut
         if rgb.size < 128 * 128 * 3 or self._gamma_workers == 1 or rgb.shape[0] < 4:
-            return self._gamma_lut[rgb]
+            return lut[rgb]
         if self._gamma_pool is None:
             # 每台相机最多四个工作线程，关闭时释放；不改变 OpenCV 全局线程设置。
             # Bound each camera to four workers, release on close; leave OpenCV globals alone.
@@ -1199,7 +1392,6 @@ class V4L2RawCamera:
                 max_workers=self._gamma_workers, thread_name_prefix="v4l2-gamma"
             )
         height = rgb.shape[0]
-        lut = self._gamma_lut
         # 输出每帧独立，最多提交四块；不保留帧队列，不分块去马赛克。
         # Own each output and submit at most four slices; no frame queue or tiled demosaic.
         output = np.empty(rgb.shape, dtype=np.uint8)
@@ -1337,7 +1529,15 @@ class V4L2RawCamera:
 
         # 默认参数直接复用 RGB 缓冲；仅非默认增强需要额外处理。
         # Reuse RGB for neutral defaults; only requested enhancements add processing.
-        if abs(self.saturation - 1.0) <= 1e-3:
+        if image.ndim == 2:
+            # 灰度没有饱和度；色调表取单通道 / Grey has no saturation; the tone
+            # table is taken single-channel.
+            rgb8 = (
+                image
+                if self.contrast == 1.0 and self.brightness == 0.0
+                else cv2.LUT(image, np.ascontiguousarray(self._tone_lut()[0, :, 0]))
+            )
+        elif abs(self.saturation - 1.0) <= 1e-3:
             rgb8 = (
                 image
                 if self.contrast == 1.0 and self.brightness == 0.0
@@ -1366,9 +1566,8 @@ class V4L2RawCamera:
                 amount = self.sharpness - 1.0
                 rgb8 = cv2.addWeighted(rgb8, 1.0 + amount, blurred, -amount, 0.0)
 
-        if self.color_mode == "mono":
-            gray8 = cv2.cvtColor(rgb8, cv2.COLOR_RGB2GRAY)
-            rgb8 = cv2.cvtColor(gray8, cv2.COLOR_GRAY2RGB)
+        if self.color_mode == "mono" and rgb8.ndim == 3:
+            rgb8 = cv2.cvtColor(rgb8, cv2.COLOR_RGB2GRAY)
 
         if self.sampling_mode in {"native", "crop"}:
             crop_width = min(self.width, rgb8.shape[1])
@@ -1515,6 +1714,10 @@ class V4L2RawCamera:
             # AE behaviour unchanged.
             self._observe_auto_exposure(raw)
             denoised = self._apply_temporal_nr(raw)
+            if self.color_mode == "mono":
+                result = self._apply_postprocessing(self._raw_to_grey(denoised))
+                self._last_capture_completed_mono = time.monotonic()
+                return result
             if self._isp is not None:
                 try:
                     rgb = self._isp.process(denoised, self._white_balance_gains())
@@ -1926,6 +2129,7 @@ class V4L2RawCamera:
                 "black_level": self.black_level,
                 "white_level": self.white_level,
                 "sources": self._signal_level_sources,
+                "black_level_probe": dict(self._black_level_probe_result),
             },
             "control_readback": {
                 "verified": self._control_readback_verified,
@@ -1941,6 +2145,15 @@ class V4L2RawCamera:
             "flip_vertical": self.flip_vertical,
             "sampling_mode": self.sampling_mode,
             "color_mode": self.color_mode,
+            "output_pixel_format": self.output_pixel_format,
+            "grey_pipeline": {
+                "active": self.color_mode == "mono",
+                "method": "bayer_to_grey_bilinear_rec601",
+                "white_balance_applied": False,
+                "row_correction": self.row_correction,
+                "last_row_offset_rms_codes": self._row_noise_codes,
+                "last_row_correction_weight": self._row_correction_weight,
+            },
             "white_balance_mode": self.white_balance_mode,
             "white_balance_gain_r": self._white_balance_gains()[0],
             "white_balance_gain_b": self._white_balance_gains()[2],

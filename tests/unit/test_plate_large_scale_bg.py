@@ -23,9 +23,25 @@ def test_subtract_large_scale_background_bgr_shape_and_range() -> None:
 
 @pytest.mark.unit
 def test_subtract_large_scale_background_bgr_non_bgr_passthrough() -> None:
-    """非三通道图原样返回 / Non-3-channel frames pass through unchanged."""
-    gray = np.zeros((10, 10), dtype=np.uint8)
-    assert subtract_large_scale_background_bgr(gray, downsample_max_side=32) is gray
+    """既非三通道彩色也非灰度的图原样返回 / Frames that are neither 3-channel
+    colour nor grey pass through unchanged."""
+    rgba = np.zeros((10, 10, 4), dtype=np.uint8)
+    assert subtract_large_scale_background_bgr(rgba, downsample_max_side=32) is rgba
+
+
+@pytest.mark.unit
+def test_grey_frame_gets_the_correction_of_an_equal_channel_bgr_frame() -> None:
+    """灰度帧与三通道相同的彩色帧得到同样的校正 / A grey frame is corrected
+    exactly like a colour frame whose three channels equal it."""
+    rng = np.random.default_rng(7)
+    gray = rng.integers(0, 256, size=(96, 128), dtype=np.uint8)
+    bgr = np.dstack([gray, gray, gray])
+
+    out_grey = subtract_large_scale_background_bgr(gray, downsample_max_side=64)
+    out_bgr = subtract_large_scale_background_bgr(bgr, downsample_max_side=64)
+
+    assert out_grey.shape == gray.shape
+    assert np.array_equal(out_grey, out_bgr[..., 0])
 
 
 @pytest.mark.unit
@@ -48,3 +64,30 @@ def test_background_optimization_matches_reference_math() -> None:
 
     actual = subtract_large_scale_background_bgr(bgr, downsample_max_side=64)
     np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.unit
+def test_centroid_preview_takes_a_grey_frame_like_its_colour_twin() -> None:
+    """提星接受单通道灰度，结果与三通道相同的彩色帧一致 / Centroid extraction
+    takes a single-channel grey frame and finds what its colour twin finds."""
+    from ogscope.algorithms.plate_solve.solver import (
+        CentroidExtractionParams,
+        centroid_extraction_preview,
+    )
+
+    rng = np.random.default_rng(21)
+    grey = rng.normal(20, 2, size=(240, 320)).clip(0, 255).astype(np.uint8)
+    for y, x in zip(rng.integers(10, 230, 25), rng.integers(10, 310, 25)):
+        cv2.circle(grey, (int(x), int(y)), 2, 230, -1)
+    colour = np.dstack([grey, grey, grey])
+    params = CentroidExtractionParams()
+
+    grey_result = centroid_extraction_preview(
+        grey, max_stars=50, centroid_params=params, max_image_side=640
+    )
+    colour_result = centroid_extraction_preview(
+        colour, max_stars=50, centroid_params=params, max_image_side=640
+    )
+
+    assert grey_result["success"] is True
+    assert grey_result["detected_stars"] == colour_result["detected_stars"] > 10

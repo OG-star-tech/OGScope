@@ -208,6 +208,21 @@ class Settings(BaseSettings):
         le=65535,
         description="RAW 白电平；0 自动推导 / RAW white level; 0 auto-detects",
     )
+    camera_v4l2_black_level_probe: bool = Field(
+        default=True,
+        description=(
+            "开流后用一帧最短曝光测黑电平（未写死黑电平时）/ Measure the black "
+            "level from one shortest-exposure frame after the stream starts "
+            "(unless the black level is configured)"
+        ),
+    )
+    camera_v4l2_row_correction: bool = Field(
+        default=True,
+        description=(
+            "灰度路径扣除每行加性偏移（行噪声）/ Remove each row's additive "
+            "offset (row noise) in the grey path"
+        ),
+    )
     camera_v4l2_bayer_pattern: str = Field(
         default="RGGB", description="V4L2 Bayer 排列 / V4L2 Bayer pattern"
     )
@@ -426,6 +441,14 @@ class Settings(BaseSettings):
     camera_night_mode: bool = Field(
         default=False,
         description="启动时应用夜间白平衡标记 / Apply night white-balance mode on startup",
+    )
+    camera_color_mode: str = Field(
+        default="mono",
+        description=(
+            "mono 从 RAW 马赛克直接出灰度（不重建 RGB）；color 彩色去马赛克 / "
+            "mono: grey straight from the RAW mosaic (no RGB reconstructed); "
+            "color: colour demosaic"
+        ),
     )
 
     # 显示屏配置 / Display configuration
@@ -852,6 +875,13 @@ class Settings(BaseSettings):
         }:
             return text
         return "auto"
+
+    @field_validator("camera_color_mode", mode="before")
+    @classmethod
+    def _parse_camera_color_mode(cls, value: object) -> str:
+        """校验颜色模式，非法值回退 mono / Validate the colour mode, falling back to mono."""
+        text = str(value or "mono").strip().lower()
+        return text if text in {"color", "mono"} else "mono"
 
     @field_validator("camera_type", mode="before")
     @classmethod

@@ -205,8 +205,8 @@ def analyze_structural_contamination(
     The detector is deliberately conservative: dense stars and global texture are not
     evidence. Bright, linear, and dark structures must pass area or span gates.
     """
-    if frame_bgr.ndim != 3 or frame_bgr.shape[2] != 3:
-        raise ValueError("frame_bgr must be an HxWx3 BGR image")
+    if frame_bgr.ndim != 2 and (frame_bgr.ndim != 3 or frame_bgr.shape[2] != 3):
+        raise ValueError("frame_bgr must be an HxWx3 BGR or HxW grey image")
 
     h, w = int(frame_bgr.shape[0]), int(frame_bgr.shape[1])
     if h < 2 or w < 2:
@@ -233,7 +233,7 @@ def analyze_structural_contamination(
     sw = max(2, int(round(w * scale)))
     sh = max(2, int(round(h * scale)))
     small = cv2.resize(frame_bgr, (sw, sh), interpolation=cv2.INTER_AREA)
-    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    gray = small if small.ndim == 2 else cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
 
     # 月面、路灯和强反光需要形成“大而亮”的连通域；孤立饱和星点不会通过面积门槛。
     # Moon/light/glare must form a large bright component; isolated saturated stars fail it.

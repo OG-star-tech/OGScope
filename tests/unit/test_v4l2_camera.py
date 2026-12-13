@@ -1029,7 +1029,9 @@ def test_black_level_fallback_uses_measured_dark_frame_value_not_zero(
     real hardware) must not silently fall back to 0 - that means zero
     black-level correction is ever applied. Falls back to a value measured
     with the lens covered on real hardware instead."""
-    camera = V4L2RawCamera({"v4l2_bit_depth": 12})
+    camera = V4L2RawCamera(
+        {"v4l2_bit_depth": 12, "v4l2_sensor_entity": "sc235hai 10-0030"}
+    )
     monkeypatch.setattr(camera, "_read_control", lambda _name: None)
 
     camera._resolve_signal_levels()
@@ -1042,6 +1044,29 @@ def test_black_level_fallback_uses_measured_dark_frame_value_not_zero(
     expected = round(FALLBACK_BLACK_LEVEL_FRACTION_OF_FULL_RANGE * 4095)
     assert camera.black_level == expected
     assert camera._signal_level_sources["black_level"] == "fallback_measured_dark_frame"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("entity", "bit_depth", "expected"),
+    [
+        ("imx327 10-001a", 12, 240),
+        ("imx327 10-001a", 10, 60),
+        ("sc230ai 10-0030", 10, 65),
+    ],
+)
+def test_black_level_comes_from_the_sensor_profile_scaled_to_the_bit_depth(
+    monkeypatch, entity, bit_depth, expected
+) -> None:
+    """传感器配置里的遮光实测值按位深换算 / The covered-lens value of the
+    sensor profile, scaled to the bit depth."""
+    camera = V4L2RawCamera({"v4l2_bit_depth": bit_depth, "v4l2_sensor_entity": entity})
+    monkeypatch.setattr(camera, "_read_control", lambda _name: None)
+
+    camera._resolve_signal_levels()
+
+    assert camera.black_level == expected
+    assert camera._signal_level_sources["black_level"] == "sensor_profile"
 
 
 @pytest.mark.unit
@@ -1488,3 +1513,209 @@ def test_abort_read_makes_a_fresh_read_give_up_after_the_current_frame() -> None
     camera._fresh_after_mono = 0.0
     ok, _frame = camera._read_fresh(capture)
     assert ok is True
+
+
+@pytest.mark.unit
+def test_mono_capture_is_grey_straight_from_the_mosaic(monkeypatch) -> None:
+    """mono 输出单通道灰度，不经过彩色去马赛克 / mono outputs single-channel
+    grey and never goes through the colour demosaic."""
+    rng = np.random.default_rng(11)
+    camera = _ready_camera(color_mode="mono", auto_exposure=False)
+    camera._capture = _FakeCapture(
+        rng.integers(200, 900, size=(120, 160)).astype(np.uint16)
+    )
+
+    def _no_rgb(_raw):
+        raise AssertionError("the grey path must not demosaic to RGB")
+
+    monkeypatch.setattr(camera, "_debayer", _no_rgb)
+
+    frame = camera.capture_image()
+
+    assert frame is not None
+    assert frame.dtype == np.uint8 and frame.shape == (120, 160)
+    assert camera.output_pixel_format == "GREY"
+    info = camera.get_camera_info()
+    assert info["grey_pipeline"]["active"] is True
+    assert info["grey_pipeline"]["last_row_offset_rms_codes"] is not None
+
+
+@pytest.mark.unit
+def test_mono_native_sampling_converts_only_the_output_area() -> None:
+    """native 采样先裁 RAW 再转换，结果与整幅转换后再裁一致 / native sampling
+    crops the RAW before converting, matching a crop of the whole-frame grey."""
+    rng = np.random.default_rng(12)
+    raw = rng.integers(200, 900, size=(240, 320)).astype(np.uint16)
+    config = {
+        "v4l2_active_width": 320,
+        "v4l2_active_height": 240,
+        "width": 160,
+        "height": 120,
+        "sampling_mode": "native",
+        "rotation": 0,
+        "color_mode": "mono",
+        "v4l2_row_correction": False,
+    }
+    camera = V4L2RawCamera(config)
+    whole = V4L2RawCamera({**config, "sampling_mode": "supersample"})
+
+    output = camera._apply_postprocessing(camera._raw_to_grey(raw))
+    reference = whole._raw_to_grey(raw)[60:180, 80:240]
+
+    assert output.shape == (120, 160)
+    assert np.array_equal(output[2:-2, 2:-2], reference[2:-2, 2:-2])
+
+
+@pytest.mark.unit
+def test_colour_mode_still_demosaics_to_rgb() -> None:
+    camera = _ready_camera(color_mode="color", auto_exposure=False)
+    camera._capture = _FakeCapture(np.full((120, 160), 500, dtype=np.uint16))
+
+    frame = camera.capture_image()
+
+    assert frame is not None and frame.shape == (120, 160, 3)
+    assert camera.output_pixel_format == "RGB888"
+
+
+class _GrabOnlyCapture:
+    def __init__(self) -> None:
+        self.released = False
+
+    def grab(self) -> bool:
+        return True
+
+    def release(self) -> None:
+        self.released = True
+
+
+def _probe_camera(monkeypatch, frame: np.ndarray, **extra: object):
+    camera = _ready_camera(
+        v4l2_black_level_probe=True,
+        v4l2_bit_depth=10,
+        v4l2_sensor_entity="sc230ai 10-0030",
+        auto_exposure=False,
+        **extra,
+    )
+    monkeypatch.setattr(camera, "_read_control", lambda _name: None)
+    camera._resolve_signal_levels()
+    written: dict[str, int] = {}
+    monkeypatch.setattr(
+        camera,
+        "_set_control",
+        lambda name, value: written.__setitem__(name, value) or True,
+    )
+    monkeypatch.setattr(
+        camera,
+        "_read_controls",
+        lambda *names: {name: written[name] for name in names if name in written},
+    )
+    camera.requested_exposure_us = 200_000
+    camera.requested_analogue_gain = 8.0
+    seen: list[dict[str, int]] = []
+
+    def _read_fresh(_capture):
+        seen.append(dict(written))
+        return True, frame.copy()
+
+    monkeypatch.setattr(camera, "_read_fresh", _read_fresh)
+    camera._capture = _GrabOnlyCapture()
+    camera.is_capturing = False
+    return camera, written, seen
+
+
+@pytest.mark.unit
+def test_black_level_probe_measures_a_shortest_exposure_frame(monkeypatch) -> None:
+    rng = np.random.default_rng(13)
+    dark = np.clip(np.rint(rng.normal(66.0, 0.6, (120, 160))), 0, 1023).astype(
+        np.uint16
+    )
+    camera, written, seen = _probe_camera(monkeypatch, dark)
+    assert camera.black_level == 65
+
+    assert camera.start_capture() is True
+
+    assert seen and all(state["exposure"] == 1 for state in seen)
+    assert all(state["analogue_gain"] == 0 for state in seen)
+    assert camera.black_level == 66
+    assert camera._signal_level_sources["black_level"] == "measured_short_frame"
+    probe = camera.get_camera_info()["signal_levels"]["black_level_probe"]
+    assert probe["state"] == "measured" and probe["expected"] == 65
+    # 恢复原来的曝光和增益，恢复生效前的帧不再交出 / The previous exposure and
+    # gain are back, and frames from before that took effect are not handed out.
+    assert written["exposure"] == 25_000
+    assert written["analogue_gain"] == camera._gain_to_control(8.0)
+    assert camera._fresh_frame_seen is False
+
+
+@pytest.mark.unit
+def test_black_level_probe_keeps_the_profile_when_the_frame_shows_a_scene(
+    monkeypatch,
+) -> None:
+    scene = np.full((120, 160), 66, dtype=np.uint16)
+    scene[40:80, 50:110] = 600
+    camera, written, _seen = _probe_camera(monkeypatch, scene)
+
+    camera.start_capture()
+
+    assert camera.black_level == 65
+    assert camera._signal_level_sources["black_level"] == "sensor_profile"
+    assert camera._black_level_probe_result["state"] == "rejected_not_dark"
+    assert written["exposure"] == 25_000
+
+
+@pytest.mark.unit
+def test_black_level_probe_rejects_an_implausible_level(monkeypatch) -> None:
+    camera, _written, _seen = _probe_camera(
+        monkeypatch, np.full((120, 160), 200, dtype=np.uint16)
+    )
+
+    camera.start_capture()
+
+    assert camera.black_level == 65
+    assert camera._black_level_probe_result["state"] == "rejected_implausible"
+
+
+@pytest.mark.unit
+def test_black_level_probe_runs_once_and_not_with_a_configured_level(
+    monkeypatch,
+) -> None:
+    dark = np.full((120, 160), 66, dtype=np.uint16)
+    camera, written, seen = _probe_camera(monkeypatch, dark)
+    camera.start_capture()
+    camera.stop_capture()
+    camera._capture = _GrabOnlyCapture()
+    count = len(seen)
+
+    camera.start_capture()
+
+    assert len(seen) == count
+
+    fixed, fixed_written, fixed_seen = _probe_camera(
+        monkeypatch, dark, v4l2_black_level=70
+    )
+    fixed.start_capture()
+
+    assert fixed_seen == [] and fixed_written == {}
+    assert fixed._black_level_probe_result["state"] == "skipped_config_override"
+
+
+@pytest.mark.unit
+def test_camera_manager_defaults_to_grey_with_row_correction_and_probe(
+    monkeypatch, tmp_path
+) -> None:
+    settings = Settings(
+        camera_type="v4l2",
+        data_dir=tmp_path / "data",
+        upload_dir=tmp_path / "uploads",
+        analysis_dir=tmp_path / "analysis",
+    )
+    monkeypatch.setattr(config_module, "get_settings", lambda: settings)
+    manager = CameraManager.__new__(CameraManager)
+    manager._runtime_overrides = {}
+    manager._capture_timeout_sec = 8.0
+
+    config = manager._build_base_config()
+
+    assert config["color_mode"] == "mono"
+    assert config["v4l2_row_correction"] is True
+    assert config["v4l2_black_level_probe"] is True

@@ -108,15 +108,33 @@ The sampling stride is odd to cover all four Bayer phases rather than one colour
 These remain RAW signal statistics, not ISP-processed luminance values.
 
 统计和去马赛克都会先使用同一组 `black_level` / `white_level` 去除 RAW
-pedestal 并归一化。默认优先读取 V4L2 控件，控件缺失时使用已测暗场的黑电平比例
-（12 位时约 240），白电平按位深推导；这不是每台设备的独立标定，板端可显式设置
-`OGSCOPE_CAMERA_V4L2_BLACK_LEVEL` 与 `OGSCOPE_CAMERA_V4L2_WHITE_LEVEL`。
-状态中的 `signal_levels.sources` 会标明每个值来自控件、配置还是回退值。
+pedestal 并归一化。黑电平依次取：配置、V4L2 控件、传感器配置里的遮光实测值
+（IMX327 为 12 位 240.5，SC230AI 为 10 位 65，按位深换算）、通用回退比例。
+白电平按位深推导。板端可显式设置 `OGSCOPE_CAMERA_V4L2_BLACK_LEVEL` 与
+`OGSCOPE_CAMERA_V4L2_WHITE_LEVEL`。
 
-Both metering and debayer preview use the same black/white-level normalization.
-When controls are absent, black level uses the measured dark-frame fallback ratio
-(about 240 at 12 bits), not zero; white level follows bit depth. This is not per-device
-calibration. Telemetry exposes each value and source so the fallback remains identifiable.
+开流后（`camera_v4l2_black_level_probe`，默认开，配置写死黑电平时不做）用一帧
+最短曝光、1 倍增益的帧测一次黑电平：这样短的曝光几乎收不到光，四个颜色平面的
+中值就是黑电平。帧里有景物（99.5 百分位比中值高出满量程 2% 以上）或结果与上面
+的值相差超过 25%（至少满量程 2%）时保留原值。之后恢复原曝光和增益，恢复生效前
+开始曝光的帧不交出。每个相机实例只测一次，开流约多花一到两个旧帧周期。状态中的
+`signal_levels.sources` 标明来源（`measured_short_frame` 为探测值），
+`signal_levels.black_level_probe` 给出测量值、四个平面的中值和结论。
+
+Black level comes, in order, from the configuration, a V4L2 control, the sensor
+profile's covered-lens measurement (IMX327: 240.5 at 12 bits; SC230AI: 65 at 10 bits;
+scaled to the bit depth) or the generic fallback ratio; white level follows bit depth.
+
+After the stream starts (`camera_v4l2_black_level_probe`, on by default, skipped when
+the black level is configured) one frame at the shortest exposure and 1x gain measures
+it: so short an exposure gathers almost no light, and the median of the four colour
+planes is the black level. The old value stays when the frame shows a scene (99.5th
+percentile more than 2% of full range above the median) or the result differs from it
+by more than 25% (at least 2% of full range). The previous exposure and gain are then
+restored, and frames that began before that took effect are not handed out. Measured
+once per camera instance; starting the stream takes one or two old frame periods longer.
+`signal_levels.sources` names the source (`measured_short_frame` for the probe) and
+`signal_levels.black_level_probe` reports the value, the four plane medians and the verdict.
 
 控制误差使用摄影 EV（log2）。`adaptive-raw-v2` 把快速搜索与稳定拍摄分开：
 
@@ -164,6 +182,71 @@ The full 16-bit gamma lookup uses at most four workers and independently owned f
 outputs, joining all slices before returning. Demosaicing stays whole-frame; precision is
 unchanged and no frame queue is added. Small images/single-core machines use ordinary
 lookup; camera close releases workers. OpenCV rotation preserves original pixel geometry.
+
+## 灰度处理 / Grey processing
+
+`camera_color_mode=mono`（服务默认）时不重建 RGB：OpenCV 的 Bayer→GRAY 把每个
+像素的灰度算成它自己的样本加上相邻异色样本的加权和，权重正是双线性去马赛克后取
+Rec.601 亮度会得到的权重，所以细节与彩色路径相同（不做柔化）。权重之和为 1，
+黑电平、白电平和 gamma 合成最后一张 16 位查找表；黑电平以下的噪声在相邻样本合并
+之前不截零，暗背景因此更暗。白平衡只作用于彩色模式。输出是单通道 8 位
+（`output_pixel_format=GREY`），预览编成灰度 JPEG，解算直接使用。native/crop
+采样只转换输出区域。
+
+行噪声校正（`camera_v4l2_row_correction`，默认开）在合并之前进行，在 RAW 上
+扣除每行的加性偏移。每个颜色平面每隔 4 列取样，用两种在不同画面里出错的估计，
+每行取绝对值较小的那个：
+- 行估计：每行的四分位间均值减去上下 31 个同色行的滑动中值。渐变和横贯画面的
+  台阶边缘原样保留，但画面超过四分之一宽的逐行条纹会被当成行噪声。
+- 列估计：每个像素减去本列上下 31 个同色行的均值，偏差超过 3 倍噪声的像素
+  （星点、条纹、边缘）不计，其余按行平均。条纹和渐变不影响它，但正好沿一行的
+  边缘附近会偏。
+
+画面按列分成四块，第 1、3 块和第 2、4 块各估计一次；两半之差只剩估计噪声和
+画面带来的部分，偏移再乘以 1 − 差异方差 / 偏移方差。CM0（行噪声约为像素噪声的
+40%）权重约 0.97，实拍暗帧的横纹从 3.25 降到 0.54（8 位灰度，行中值的标准差）；
+SC230AI（行噪声约 4%）权重 0.1–0.4，横纹不增加。`grey_pipeline` 报告上一帧的
+`last_row_offset_rms_codes`（扣除的偏移均方根，RAW 码值）和
+`last_row_correction_weight`。
+
+Zero 2 W 上 1920x1080 帧（同 CM0 芯片）：灰度 50 ms、加行校正约 160 ms（彩色
+路径约 200 ms）；native 裁成 1280x720 后更少。`camera_color_mode=color` 保留原彩色
+路径。
+
+With `camera_color_mode=mono` (the service default) no RGB is reconstructed. OpenCV's
+Bayer-to-GRAY gives each pixel its own sample plus a weighted sum of its differently
+coloured neighbours, with exactly the weights of bilinear demosaicing followed by Rec. 601
+luma, so detail matches the colour path (no softening). The weights sum to 1, so black
+level, white level and gamma form one final 16-bit lookup table, and noise below black is
+not clipped before neighbours are combined, which keeps a dark background darker. White
+balance applies to colour mode only. Output is single-channel 8-bit
+(`output_pixel_format=GREY`); the preview is a greyscale JPEG and the solver uses it as is.
+native/crop sampling converts only the output area.
+
+Row-noise correction (`camera_v4l2_row_correction`, on by default) runs before that and
+removes each row's additive offset from the RAW. It reads every 4th column of each colour
+plane and uses two estimates that go wrong in different scenes; each row takes the one with
+the smaller magnitude:
+- Row estimate: each row's interquartile mean minus a running median over 31 same-colour
+  rows. Gradients and step edges across the frame pass unchanged, but stripes in the scene
+  wider than a quarter of the frame count as row noise.
+- Column estimate: each pixel minus the mean of its own column's 31 same-colour rows;
+  pixels more than 3 times the noise off (stars, stripes, edges) are left out and the rest
+  averaged per row. Stripes and gradients do not move it, but it is biased next to an edge
+  that runs exactly along a row.
+
+The frame is split into four column blocks; blocks 1 and 3 and blocks 2 and 4 are each
+estimated on their own. Their difference holds only estimation noise and what the scene
+brings in, and the offsets are multiplied by 1 − difference variance / offset variance. On
+the CM0 (row noise about 40% of pixel noise) the weight is about 0.97, and lines in real
+dark frames drop from 3.25 to 0.54 (8-bit grey, standard deviation of row medians); on the
+SC230AI (row noise about 4%) it is 0.1–0.4 and lines do not increase. `grey_pipeline`
+reports the last frame's `last_row_offset_rms_codes` (RMS of the removed offsets, in RAW
+codes) and `last_row_correction_weight`.
+
+On a Zero 2 W (the CM0's chip), a 1920x1080 frame takes 50 ms grey, about 160 ms with row
+correction, against about 200 ms for the colour path; less after a native 1280x720 crop.
+`camera_color_mode=color` keeps the colour path.
 
 ## 打包、升级和回退 / Packaging, upgrade and rollback
 

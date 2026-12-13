@@ -254,7 +254,13 @@ class CameraManager:
             "saturation": 1.0,
             "sharpness": 1.0,
             "night_mode": bool(getattr(settings, "camera_night_mode", False)),
-            "color_mode": "color",
+            "color_mode": getattr(settings, "camera_color_mode", "mono"),
+            "v4l2_row_correction": bool(
+                getattr(settings, "camera_v4l2_row_correction", True)
+            ),
+            "v4l2_black_level_probe": bool(
+                getattr(settings, "camera_v4l2_black_level_probe", True)
+            ),
         }
         return {**base, **self._runtime_overrides}
 
