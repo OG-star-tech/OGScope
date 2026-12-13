@@ -186,10 +186,17 @@ lookup; camera close releases workers. OpenCV rotation preserves original pixel 
 ## 灰度处理 / Grey processing
 
 `camera_color_mode=mono`（服务默认）时不重建 RGB：OpenCV 的 Bayer→GRAY 把每个
-像素的灰度算成它自己的样本加上相邻异色样本的加权和，权重正是双线性去马赛克后取
-Rec.601 亮度会得到的权重，所以细节与彩色路径相同（不做柔化）。权重之和为 1，
-黑电平、白电平和 gamma 合成最后一张 16 位查找表；黑电平以下的噪声在相邻样本合并
-之前不截零，暗背景因此更暗。白平衡只作用于彩色模式。输出是单通道 8 位
+像素的灰度算成它自己的样本加上相邻异色样本的加权和，与双线性去马赛克后取亮度相同，
+所以细节与彩色路径相同（不做柔化）。它用 Rec.601 亮度权重，蓝色样本只占 0.114，
+而星光落在蓝色像素上的约为绿色的 0.6（野外帧实测：红/绿 0.67，蓝/绿 0.6–0.68）。
+所以转换前每个颜色先乘一个固定增益（一次 `cv2.multiply`，每帧约 2–4 ms），使每个
+RAW 样本同权：灰度 = (R + 2G + B) / 4。野外复现中，显示噪声比 Rec.601 权重低
+8–9%，IMX327 上同样的暗星多找到约 1.2 颗（39 颗中 37.5 对 36.2），星点宽度不变。
+增益减半以免蓝色溢出，所以输出灰度是 14 位。权重之和为 1，黑电平、白电平和 gamma
+合成最后一张 16 位查找表。每个样本在与相邻样本合并之前
+先截到黑电平，与彩色路径相同：若先合并再截，暗背景的噪声更宽，落在 gamma 曲线最
+陡的底部，颗粒更粗，暗星更难提取（野外复现：同样的星点少找到 7–8%）。截断每帧
+约 2.5 ms（Zero 2 W，1280x720）。白平衡只作用于彩色模式。输出是单通道 8 位
 （`output_pixel_format=GREY`），预览编成灰度 JPEG，解算直接使用。native/crop
 采样只转换输出区域。
 
@@ -215,11 +222,21 @@ Zero 2 W 上 1920x1080 帧（同 CM0 芯片）：灰度 50 ms、加行校正约 
 
 With `camera_color_mode=mono` (the service default) no RGB is reconstructed. OpenCV's
 Bayer-to-GRAY gives each pixel its own sample plus a weighted sum of its differently
-coloured neighbours, with exactly the weights of bilinear demosaicing followed by Rec. 601
-luma, so detail matches the colour path (no softening). The weights sum to 1, so black
-level, white level and gamma form one final 16-bit lookup table, and noise below black is
-not clipped before neighbours are combined, which keeps a dark background darker. White
-balance applies to colour mode only. Output is single-channel 8-bit
+coloured neighbours, the same as bilinear demosaicing followed by luma, so detail matches
+the colour path (no softening). It uses Rec. 601 luma weights, so a blue sample counts only
+0.114, while starlight puts about 0.6 of the green signal into the blue pixels (measured in
+a field frame: red/green 0.67, blue/green 0.6–0.68). Each colour is therefore scaled by a
+fixed gain before the conversion (one `cv2.multiply`, about 2–4 ms per frame), so that every
+RAW sample weighs the same: grey = (R + 2G + B) / 4. In a field replica this leaves 8–9%
+less shown noise than Rec. 601 weights and finds about 1.2 more of the same faint stars on
+an IMX327 (37.5 against 36.2 of 39), at the same star width. The gains are halved so that
+blue cannot overflow, so the grey output is 14-bit. The weights sum to 1, so black level,
+white level and gamma form one final 16-bit lookup table. Each sample is clipped at
+black before it is combined with its neighbours, as in the colour path: combining first and
+clipping after leaves a dark background's noise wider, on the steepest foot of the gamma
+curve, so the grain is coarser and faint stars are harder to extract (field replica: 7–8%
+fewer of the same faint stars found). The clip costs about 2.5 ms per frame (Zero 2 W,
+1280x720). White balance applies to colour mode only. Output is single-channel 8-bit
 (`output_pixel_format=GREY`); the preview is a greyscale JPEG and the solver uses it as is.
 native/crop sampling converts only the output area.
 

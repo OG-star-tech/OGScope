@@ -92,9 +92,9 @@ Software encoding retains measured TurboJPEG/OpenCV selection. Experimental over
 
 Optional hardware MJPEG uses one shared V4L2 mem2mem context and returns independent JPEGs compatible with browser MJPEG. Missing nodes, unsupported formats or encoding failure fall back on the same frame without repeatedly retrying failed hardware. Hardware bitrate mapping is not identical to software JPEG quality.
 
-任一映射或队列关闭失败时，仍尝试释放其余映射、文件描述符及另一队列。编码线程停止失败会要求服务恢复，不报告安全关闭。客户端质量变体使用软件编码，不反复重建硬件编码上下文。
+任一映射或队列关闭失败时，仍尝试释放其余映射、文件描述符及另一队列。编码线程停止失败会要求服务恢复，不报告安全关闭。客户端质量变体使用软件编码，不反复重建硬件编码上下文；灰度帧的质量变体仍是单通道灰度 JPEG。
 
-If one mapping or queue fails to close, remaining mappings, descriptors and the other queue are still released. Encoder-stop failures require service recovery rather than reporting a safe shutdown. Client quality variants use software encoding without rebuilding the hardware context.
+If one mapping or queue fails to close, remaining mappings, descriptors and the other queue are still released. Encoder-stop failures require service recovery rather than reporting a safe shutdown. Client quality variants use software encoding without rebuilding the hardware context; a grey frame's quality variant is still a single-channel grey JPEG.
 
 ## 板端证据与限制 / Board evidence and limits
 
