@@ -24,7 +24,12 @@ from ogscope.domain.camera.auto_exposure import (
     measure_luminance,
 )
 from ogscope.domain.camera.driver import CameraCapabilities
-from ogscope.domain.camera.geometry import apply_geometry, hardware_flips
+from ogscope.domain.camera.geometry import (
+    QUARTER_TURNS,
+    apply_geometry,
+    combined_rotation,
+    hardware_flips,
+)
 from ogscope.domain.camera.raw_grey import (
     BayerGrey,
     build_grey_tone_lut,
@@ -166,6 +171,10 @@ class V4L2RawCamera:
         self.capture_height = self.active_height
         self.fps = max(1, int(config.get("fps", 5)))
         self.rotation = int(config.get("rotation", 0))
+        # 模组自身的安装旋转，来自设备树 rotation，驱动以只读控件给出 / The
+        # module's own mounting rotation: the device tree's rotation, which the
+        # driver gives as a read-only control.
+        self.sensor_rotation = 0
         self.flip_horizontal = bool(config.get("flip_horizontal", False))
         self.flip_vertical = bool(config.get("flip_vertical", False))
         requested_sampling = str(config.get("sampling_mode", "native")).lower()
@@ -556,6 +565,35 @@ class V4L2RawCamera:
             return False
         return True
 
+    def _resolve_sensor_rotation(self) -> None:
+        """读取模组的安装旋转；没有该控件即为 0 / Read the module's mounting rotation; 0 without the control."""
+        self.sensor_rotation = 0
+        control = self._control_ranges.get("camera_sensor_rotation")
+        if control is None or control.value == 0:
+            return
+        if control.value not in QUARTER_TURNS:
+            logger.warning(
+                "忽略模组安装旋转 %s 度：只支持 90 度的倍数 / Ignoring the module's "
+                "mounting rotation of %s degrees: only quarter turns are supported",
+                control.value,
+                control.value,
+            )
+            return
+        self.sensor_rotation = control.value
+        logger.info(
+            "模组安装旋转 %s 度，画面共旋转 %s 度 / Module mounted rotated by %s "
+            "degrees, pictures turned by %s in all",
+            self.sensor_rotation,
+            self.output_rotation,
+            self.sensor_rotation,
+            self.output_rotation,
+        )
+
+    @property
+    def output_rotation(self) -> int:
+        """画面实际旋转角度：设置加模组安装旋转 / The rotation pictures get: the setting plus the module's."""
+        return combined_rotation(self.rotation, self.sensor_rotation)
+
     def _configure_hardware_transform(self) -> None:
         """核对传感器翻转和 Bayer 顺序，失败则恢复 / Verify sensor flips and Bayer order, restoring on failure."""
         names = ("horizontal_flip", "vertical_flip")
@@ -568,7 +606,7 @@ class V4L2RawCamera:
             return
         self._original_sensor_flips = original
         desired = hardware_flips(
-            self.rotation, self.flip_horizontal, self.flip_vertical
+            self.output_rotation, self.flip_horizontal, self.flip_vertical
         )
         if not self.config.get("hardware_transform", False) or desired is None:
             desired = (False, False)
@@ -985,6 +1023,7 @@ class V4L2RawCamera:
                 return False
             if not self._discover_control_ranges():
                 return False
+            self._resolve_sensor_rotation()
             self._configure_hardware_transform()
             self._resolve_line_duration()
             self._resolve_signal_levels()
@@ -1582,7 +1621,7 @@ class V4L2RawCamera:
             )
         return apply_geometry(
             rgb8,
-            self.rotation,
+            self.output_rotation,
             self.flip_horizontal,
             self.flip_vertical,
             self._hardware_flips,
@@ -1897,8 +1936,8 @@ class V4L2RawCamera:
         return True
 
     def set_rotation(self, rotation: int) -> bool:
-        """设置旋转 / Set rotation."""
-        if int(rotation) not in {0, 90, 180, 270}:
+        """设置旋转，模组安装旋转另行叠加 / Set rotation; the module's own is added to it."""
+        if int(rotation) not in QUARTER_TURNS:
             return False
         self.rotation = int(rotation)
         return True
@@ -2028,7 +2067,7 @@ class V4L2RawCamera:
             capture_width_px=optics_width,
             capture_height_px=optics_height,
             sampling_mode=self.sampling_mode,
-            rotation_deg=self.rotation,
+            rotation_deg=self.output_rotation,
         )
         caps = CameraCapabilities(
             driver=self.driver_name,
@@ -2142,6 +2181,8 @@ class V4L2RawCamera:
             "capture_format": self._capture_format,
             "media_pipeline": self._media_pipeline,
             "rotation": self.rotation,
+            "sensor_rotation": self.sensor_rotation,
+            "output_rotation": self.output_rotation,
             "flip_horizontal": self.flip_horizontal,
             "flip_vertical": self.flip_vertical,
             "sampling_mode": self.sampling_mode,

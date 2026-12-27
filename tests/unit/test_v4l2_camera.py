@@ -11,6 +11,7 @@ import pytest
 import ogscope.config as config_module
 from ogscope.config import Settings
 from ogscope.domain.camera.ae_diagnostics import load_trace_events
+from ogscope.domain.camera.geometry import output_size
 from ogscope.platform.hardware.camera import CameraFactory
 from ogscope.platform.hardware.v4l2_camera import (
     V4L2ControlRange,
@@ -1234,6 +1235,101 @@ def test_rotation_and_flips_preserve_original_pixel_coordinates(
     output = camera._apply_postprocessing(source)
     np.testing.assert_array_equal(output, expected)
     assert output.flags.c_contiguous
+
+
+def _list_ctrls(rotation: int | None) -> str:
+    """v4l2-ctl --list-ctrls 的输出，可带驱动给出的安装旋转 / v4l2-ctl --list-ctrls,
+    with the mounting rotation the driver gives, if any."""
+    lines = [
+        "User Controls",
+        "                       exposure 0x00980911 (int)    : min=1 max=1114 "
+        "step=1 default=1114 value=1114",
+        "Camera Controls",
+        "             camera_orientation 0x009a0922 (menu)   : min=0 max=2 "
+        "default=2 value=2 (External) flags=read-only",
+    ]
+    if rotation is not None:
+        lines.append(
+            "         camera_sensor_rotation 0x009a0923 (int)    : "
+            f"min={rotation} max={rotation} step=1 default={rotation} "
+            f"value={rotation} flags=read-only"
+        )
+    lines += [
+        "Image Source Controls",
+        "                  analogue_gain 0x009e0903 (int)    : min=0 max=137 "
+        "step=1 default=0 value=0",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _camera_with_module_rotation(
+    monkeypatch, module: int | None, **extra: object
+) -> V4L2RawCamera:
+    camera = _ready_camera(**extra)
+    monkeypatch.setattr(
+        camera,
+        "_run_v4l2",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess(
+            [], 0, _list_ctrls(module), ""
+        ),
+    )
+    assert camera._discover_control_ranges()
+    camera._resolve_sensor_rotation()
+    return camera
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "configured,module,turned",
+    [
+        (180, None, 180),
+        (180, 0, 180),
+        (180, 90, 270),
+        (180, 270, 90),
+        (180, 180, 0),
+        (0, 90, 90),
+        (180, 45, 180),  # 不是 90 度的倍数：忽略 / not a quarter turn: ignored
+    ],
+)
+def test_the_modules_mounting_rotation_is_added_to_the_setting(
+    monkeypatch, configured, module, turned
+):
+    """设备树给出的模组安装旋转叠加到设置上 / The module's rotation from the device tree adds to the setting."""
+    camera = _camera_with_module_rotation(monkeypatch, module, rotation=configured)
+    source = np.random.default_rng(235).integers(0, 256, (120, 160), dtype=np.uint8)
+    np.testing.assert_array_equal(
+        camera._apply_postprocessing(source), np.rot90(source, turned // 90)
+    )
+    info = camera.get_camera_info()
+    assert (info["rotation"], info["output_rotation"]) == (configured, turned)
+    assert info["sensor_rotation"] == (turned - configured) % 360
+
+
+@pytest.mark.unit
+def test_a_quarter_turned_module_swaps_the_field_and_the_picture(monkeypatch):
+    """模组转 90 度：视场与画面宽高互换，解算取新的宽度 / A quarter-turned module
+    swaps the field and the picture; solves start from the new width."""
+    upright = _camera_with_module_rotation(
+        monkeypatch, 0, rotation=180, width=1280, height=720
+    ).get_camera_info()
+    turned = _camera_with_module_rotation(
+        monkeypatch, 90, rotation=180, width=1280, height=720
+    ).get_camera_info()
+    before, after = (info["optics"]["effective_fov_deg"] for info in (upright, turned))
+    assert (after["width"], after["height"]) == (before["height"], before["width"])
+    assert after["width"] < after["height"]
+    assert output_size(upright) == (1280, 720)
+    assert output_size(turned) == (720, 1280)
+
+
+@pytest.mark.unit
+def test_setting_the_rotation_keeps_the_modules_own(monkeypatch):
+    """更改设置不会丢掉模组安装旋转 / Changing the setting keeps the module's rotation."""
+    camera = _camera_with_module_rotation(monkeypatch, 90, rotation=180)
+    assert camera.set_rotation(0)
+    info = camera.get_camera_info()
+    assert (info["rotation"], info["output_rotation"]) == (0, 90)
+    assert not camera.set_rotation(45)
 
 
 @pytest.mark.unit

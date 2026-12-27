@@ -14,6 +14,7 @@ from starlette.requests import Request
 
 from ogscope.config import get_settings
 from ogscope.domain.camera.focus import focus_metric_analyzer
+from ogscope.domain.camera.geometry import output_size
 from ogscope.domain.camera.stream_limiter import get_mjpeg_stream_limiter
 from ogscope.platform.adapters.debug_services import get_debug_services_module
 
@@ -148,8 +149,7 @@ class CameraDomainService:
 
             status = await get_camera_manager().status()
             info = status.get("info", {}) if isinstance(status, dict) else {}
-            width = int(info.get("output_width") or info.get("width") or 1920)
-            height = int(info.get("output_height") or info.get("height") or 1080)
+            width, height = output_size(info, default=(1920, 1080))
             fps = int(info.get("fps") or 30)
         except Exception as exc:  # noqa: BLE001
             logger.error(f"读取相机状态失败: {exc}")

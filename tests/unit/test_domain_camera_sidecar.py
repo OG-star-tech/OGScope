@@ -39,3 +39,19 @@ def test_merge_capture_sidecar_does_not_override_existing_fields() -> None:
     merge_capture_sidecar_into_info(info, capture_info)
 
     assert info["resolution"] == "640x480"
+
+
+@pytest.mark.unit
+def test_a_turned_pictures_resolution_follows_the_picture() -> None:
+    """画面转 90 度后分辨率按画面方向给出 / The resolution of a quarter-turned picture."""
+    info: dict = {}
+    camera = {
+        "output_width": 1280,
+        "output_height": 720,
+        "rotation": 180,
+        "sensor_rotation": 90,
+        "output_rotation": 270,
+    }
+    merge_capture_sidecar_into_info(info, {"camera": camera})
+    assert info["resolution"] == "720x1280"
+    assert (info["sensor_rotation"], info["output_rotation"]) == (90, 270)
