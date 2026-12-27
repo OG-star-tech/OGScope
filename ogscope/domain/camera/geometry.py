@@ -2,6 +2,36 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
+QUARTER_TURNS = (0, 90, 180, 270)
+
+
+def combined_rotation(camera_rotation: int, sensor_rotation: int) -> int:
+    """设置的画面旋转加上模组自身的安装旋转（均为逆时针）/ The configured image
+    rotation plus the module's own mounting rotation (both counterclockwise)."""
+    return (int(camera_rotation) + int(sensor_rotation)) % 360
+
+
+def output_size(
+    info: Mapping[str, Any], default: tuple[int, int] = (0, 0)
+) -> tuple[int, int]:
+    """相机输出画面的宽高，已计入 90/270 度旋转 / Width and height of the camera's
+    pictures, quarter turns included.
+
+    info 的 output_width/output_height 是旋转前的尺寸 / The info's
+    output_width/output_height are the size before the rotation.
+    """
+    width = int(info.get("output_width") or info.get("width") or default[0])
+    height = int(info.get("output_height") or info.get("height") or default[1])
+    rotation = info.get("output_rotation")
+    if rotation is None:
+        rotation = info.get("rotation")
+    if int(rotation or 0) % 180:
+        return height, width
+    return width, height
+
 
 def hardware_flips(
     rotation: int, horizontal: bool, vertical: bool

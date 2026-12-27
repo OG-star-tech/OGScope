@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ogscope.domain.camera.geometry import output_size
+
 
 def merge_capture_sidecar_into_info(
     info: dict[str, Any],
@@ -21,6 +23,8 @@ def merge_capture_sidecar_into_info(
             "fps",
             "auto_exposure",
             "rotation",
+            "sensor_rotation",
+            "output_rotation",
             "flip_horizontal",
             "flip_vertical",
             "sampling_mode",
@@ -31,8 +35,7 @@ def merge_capture_sidecar_into_info(
             if key not in capture_info and key in cam:
                 capture_info[key] = cam[key]
         if capture_info.get("resolution") is None:
-            ow = cam.get("output_width") or cam.get("width")
-            oh = cam.get("output_height") or cam.get("height")
+            ow, oh = output_size(cam)
             if ow and oh:
                 capture_info["resolution"] = f"{ow}x{oh}"
     extra = capture_info.get("extra")

@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 from fastapi import HTTPException
 
+from ogscope.domain.camera.geometry import output_size
 from ogscope.domain.camera.sidecar import merge_capture_sidecar_into_info
 from ogscope.domain.shared.filesystem import (
     DEV_CAPTURES_DIR,
@@ -214,13 +215,12 @@ def build_param_slug(camera_info: dict[str, Any]) -> str:
     sm = camera_info.get("sampling_mode")
     if sm and str(sm) != "native":
         parts.append(str(sm)[:24])
-    ow = camera_info.get("output_width") or camera_info.get("width")
-    oh = camera_info.get("output_height") or camera_info.get("height")
+    try:
+        ow, oh = output_size(camera_info)
+    except (TypeError, ValueError):
+        ow = oh = 0
     if ow and oh:
-        try:
-            parts.append(f"{int(ow)}x{int(oh)}")
-        except (TypeError, ValueError):
-            pass
+        parts.append(f"{ow}x{oh}")
     slug = "_".join(parts)
     for bad in '<>:"/\\|?*':
         slug = slug.replace(bad, "-")
@@ -480,16 +480,8 @@ class DebugCameraService:
                 raise Exception("图像捕获失败")
 
             camera_info = await asyncio.to_thread(camera.get_camera_info)
-            expected_w = int(
-                camera_info.get("output_width", camera_info.get("width", 0)) or 0
-            )
-            expected_h = int(
-                camera_info.get("output_height", camera_info.get("height", 0)) or 0
-            )
+            expected_w, expected_h = output_size(camera_info)
             actual_h, actual_w = image.shape[:2]
-            rotation = int(camera_info.get("rotation", 0) or 0)
-            if rotation in (90, 270):
-                expected_w, expected_h = expected_h, expected_w
             if (
                 expected_w > 0
                 and expected_h > 0
@@ -629,12 +621,7 @@ class DebugCameraService:
                     ("XVID", "AVI"),
                     ("DIVX", "AVI"),
                 ]
-                width = int(
-                    camera_info.get("output_width", camera_info.get("width", 1920))
-                )
-                height = int(
-                    camera_info.get("output_height", camera_info.get("height", 1080))
-                )
+                width, height = output_size(camera_info, default=(1920, 1080))
                 # 将录制写盘帧率限制在 1-3 FPS，进一步降低开发板负载 / Clamp record-write FPS to 1-3.
                 source_fps = float(camera_info.get("fps", 15))
                 fps = max(1.0, min(3.0, source_fps))

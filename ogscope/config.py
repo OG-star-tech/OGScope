@@ -104,7 +104,11 @@ class Settings(BaseSettings):
     )
     camera_fps: int = Field(default=8, description="传感器目标帧率 / Target sensor FPS")
     camera_rotation: int = Field(
-        default=180, description="画面逆时针旋转 / Counterclockwise image rotation"
+        default=180,
+        description=(
+            "画面逆时针旋转；模组设备树中的安装旋转另行叠加 / Counterclockwise "
+            "image rotation; the module's own from the device tree is added to it"
+        ),
     )
     camera_hardware_transform: bool = Field(
         default=False,
