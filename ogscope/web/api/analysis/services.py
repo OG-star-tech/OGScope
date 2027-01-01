@@ -1511,7 +1511,7 @@ class AnalysisService:
                         "available": False,
                         "reason": "not_retained",
                     }
-            if row.get("astronomy", {}).get("status") == "valid":
+            if row.get("astronomy", {}).get("pose_status") == "valid":
                 row["astronomy"]["solve_frame"] = (
                     dict(row.get("solve_frame") or {}) or None
                 )

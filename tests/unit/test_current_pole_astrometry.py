@@ -174,6 +174,42 @@ def test_invalid_target_keeps_raw_solve_and_fails_closed(change, reason):
     assert "polar_guide" not in result["overlay_ext"]
 
 
+@pytest.mark.parametrize("latitude", [40.0, -40.0])
+def test_a_pole_behind_the_camera_leaves_the_pose(latitude):
+    """背对天极时目标不可用，但恒星拟合的姿态仍给出 / Facing away from the pole there is no target, yet the attitude the stars give is reported."""
+    sign = 1 if latitude > 0 else -1
+    row, context, attitude = observed_field(latitude, offset_deg=sign * 105.0)
+    pole = "north" if latitude > 0 else "south"
+    result = attach_polar_solution(row, solve_context=context, target_pole=pole)
+    astronomy = result["astronomy"]
+    assert result["status"] == "MATCH_FOUND"
+    assert astronomy["status"] == "unavailable"
+    assert astronomy["reason"] == "target_behind_camera"
+    assert "polar_guide" not in result["overlay_ext"]
+    assert astronomy["pose_status"] == "valid"
+    assert astronomy["pose_frame"] == "observed_enu"
+    assert np.asarray(astronomy["camera_to_local"]) == pytest.approx(
+        attitude[:, [1, 2, 0]], abs=1e-7
+    )
+    # 除目标外与可见天极时的字段相同 / Apart from the target, the fields of a pole in front.
+    facing = attach_polar_solution(
+        observed_field(latitude)[0], solve_context=context, target_pole=pole
+    )["astronomy"]
+    assert set(astronomy) == set(facing) | {"reason"}
+    assert facing["pose_status"] == "valid"
+    assert attach_polar_solution(result, solve_context=context, target_pole=pole) == (
+        result
+    )
+
+
+def test_no_pose_is_claimed_without_a_fit():
+    row, context, _ = observed_field()
+    result = attach_polar_solution(
+        {**row, "observation_time_utc": None}, solve_context=context
+    )
+    assert "pose_status" not in result["astronomy"]
+
+
 def test_timezone_equivalence_and_idempotence():
     row, context, _ = observed_field()
     first = attach_polar_solution(row, solve_context=context)

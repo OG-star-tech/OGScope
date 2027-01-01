@@ -226,8 +226,15 @@ def build_current_pole(
     options: AstronomyOptions,
     context: dict[str, Any],
     target_pole: str,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """原始匹配星点到物理极轴，禁止二次修正 / Raw matches to the physical pole, once."""
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """原始匹配星点到物理极轴，禁止二次修正 / Raw matches to the physical pole, once.
+
+    姿态由恒星拟合，与天极无关：天极无法投影到图像（在相机背后）时仍返回姿态，目标标为
+    不可用且没有引导。
+    The attitude is fitted from the stars and needs no pole: when the pole has no
+    place in the picture (it is behind the camera) the attitude is still
+    returned, the target unavailable and without a guide.
+    """
     if row.get("observation_time_error"):
         raise TargetUnavailable(str(row["observation_time_error"]))
     when = parse_utc(row.get("observation_time_utc"))
@@ -321,10 +328,7 @@ def build_current_pole(
         pole = np.array([0.0, 0.0, float(sign)])
         frame = "cirs"
     rotation, fitted_fov, residual = _fit(yx, sky, height, width, fov, k)
-    camera_pole = rotation @ pole
-    x, y = _pixel_target(camera_pole, height, width, fitted_fov, k)
     boresight = rotation[0]
-    separation = _angle(boresight, pole)
     physical_j2000 = sign * erfa.pnm06a(*tt)[2]
     corrections = {
         "precession": True,
@@ -338,6 +342,7 @@ def build_current_pole(
     }
     astronomy = {
         "status": "valid",
+        "pose_status": "valid",
         "policy": CURRENT_POLICY,
         "target_pole": target_pole,
         "model": "ERFA IAU2006/2000A",
@@ -390,6 +395,11 @@ def build_current_pole(
         "physical_pole_j2000_vector": physical_j2000.tolist(),
         "solve_frame": copy.deepcopy(row.get("solve_frame")),
     }
+    camera_pole = rotation @ pole
+    try:
+        x, y = _pixel_target(camera_pole, height, width, fitted_fov, k)
+    except TargetUnavailable as exc:
+        return {**astronomy, "status": "unavailable", "reason": str(exc)}, None
     guide = {
         "target_kind": f"{target_pole}_celestial_pole",
         "target_pole": target_pole,
@@ -410,7 +420,7 @@ def build_current_pole(
             "dy": math.degrees(math.atan2(-camera_pole[2], camera_pole[0])),
         },
         "delta_px": {"dx": x - width / 2, "dy": y - height / 2},
-        "angular_sep_deg": separation,
+        "angular_sep_deg": _angle(boresight, pole),
     }
     if site:
         for obj, vector in (
@@ -448,9 +458,11 @@ def attach_polar_solution(
     if row.get("status") != "MATCH_FOUND":
         return result
     try:
-        result["astronomy"], result["overlay_ext"]["polar_guide"] = build_current_pole(
+        result["astronomy"], guide = build_current_pole(
             row, options, plain_context(solve_context), target_pole
         )
+        if guide is not None:
+            result["overlay_ext"]["polar_guide"] = guide
     except (ValueError, KeyError, TypeError, np.linalg.LinAlgError) as exc:
         result["astronomy"] = {
             "status": "unavailable",

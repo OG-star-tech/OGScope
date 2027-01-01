@@ -35,6 +35,9 @@ UT1−UTC is initially approximated as zero and polar motion is omitted, both re
 
 A valid star match can coexist with an unavailable polar target. Missing time, unsupported epoch, insufficient matched geometry or unavailable requested refraction produces a reason code and no actionable guide. 不完整的观测条件不得把成功星图匹配伪装成有效极轴目标；失败保留原始解算，返回原因码。
 
+The fitted attitude does not depend on the pole. When the pole cannot be projected into the picture (`target_behind_camera`: more than 90 degrees from the view; `target_projection_out_of_range`), `astronomy.status` is `unavailable` with that reason and there is no `polar_guide`, as before, but the block still carries the whole fitted pose (`camera_to_local`, `boresight_vector`, `pose_frame`, `observer`, `corrections`, `fit_rmse_arcsec`, …) and `pose_status=valid`. `pose_status` is additive: it is also `valid` beside every `status=valid`, and absent whenever no attitude was fitted. Only a consumer that compares attitudes may use a pose without a target; anything that moves toward the pole still requires `status=valid` and the guide.
+拟合姿态与天极无关。天极无法投影到图像时（`target_behind_camera`：距视线超过 90 度；`target_projection_out_of_range`），`astronomy.status` 仍为 `unavailable` 并给出原因，也没有 `polar_guide`，但该对象仍包含完整的拟合姿态，且 `pose_status=valid`。`pose_status` 为新增字段：`status=valid` 时同为 `valid`，未拟合出姿态时不存在。只有比较姿态的调用方可使用无目标的姿态；朝天极运动仍须 `status=valid` 与引导。
+
 Consumers must negotiate `capabilities.current_pole_target`, verify start acknowledgement and per-frame policy/pole/frame identity, and reject stale or incompatible targets. No silent local astronomy or fallback to the J2000 pole is allowed. 调用方校验能力、启动确认及逐帧身份；不允许静默本地补算或退回旧极点。
 
 ## Affected consumers / 影响范围
