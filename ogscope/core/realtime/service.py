@@ -578,6 +578,7 @@ class RealtimeSolveService:
                         fov_deg=solved.fov_deg,
                         detected_stars=solved.detected_stars,
                         matches=solved.matches,
+                        mismatched_pairs=solved.raw.get("mismatched_pairs", 0),
                         t_solve_ms=solved.t_solve_ms,
                         t_extract_ms=solved.t_extract_ms,
                         t_preprocess_ms=solved.t_preprocess_ms,

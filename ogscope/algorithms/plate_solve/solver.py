@@ -17,6 +17,7 @@ import numpy as np
 from PIL import Image
 
 from ogscope.algorithms.plate_solve.centroid_quality import filter_centroids_yx
+from ogscope.algorithms.plate_solve.mismatched_pairs import drop_mismatched_pairs
 from ogscope.algorithms.plate_solve.scene_quality import (
     analyze_structural_contamination,
 )
@@ -940,6 +941,10 @@ def _tetra_dict_to_result(
     st = out.get("status")
     code = int(st) if st is not None else None
     name = _STATUS_NAMES.get(code, str(st)) if code is not None else "UNKNOWN"
+    if name == "MATCH_FOUND" and solve_shape is not None:
+        # 所有消费方（指标、叠加层、姿态拟合）只看到属于该解的星对。
+        # Metrics, overlay and the attitude fit all see only the pairs that belong.
+        out = drop_mismatched_pairs(out, solve_shape)
 
     ra = out.get("RA")
     dec = out.get("Dec")
